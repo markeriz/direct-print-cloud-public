@@ -80,7 +80,8 @@ public sealed class PostgreSqlIntegrationTests
         await using var db = new DirectPrintCloudDbContext(options);
         await using var transaction = await db.Database.BeginTransactionAsync();
         var job = await db.PrintJobs.FromSqlInterpolated($"""
-            SELECT * FROM print_jobs WHERE id = {jobId} AND status = 1
+            SELECT * FROM print_jobs
+            WHERE "Id" = {jobId} AND "Status" = 1
             FOR UPDATE SKIP LOCKED
             """).FirstOrDefaultAsync();
         if (job is null) return null;

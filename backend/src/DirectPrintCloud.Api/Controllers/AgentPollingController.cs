@@ -30,17 +30,17 @@ public sealed class AgentPollingController(DirectPrintCloudDbContext db, IConfig
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         var job = await db.PrintJobs.FromSqlInterpolated($"""
             SELECT * FROM print_jobs
-            WHERE status = {(int)PrintJobStatus.Queued}
-              AND organization_id = {agent.OrganizationId}
+            WHERE "Status" = {(int)PrintJobStatus.Queued}
+              AND "OrganizationId" = {agent.OrganizationId}
               AND printer_id IN (
-                SELECT id FROM printers
-                WHERE organization_id = {agent.OrganizationId}
-                  AND agent_id = {agent.Id}
-                  AND is_active = true
-                  AND approval_status = {(int)ApprovalStatus.AppApproved}
+                SELECT "Id" FROM printers
+                WHERE "OrganizationId" = {agent.OrganizationId}
+                  AND "AgentId" = {agent.Id}
+                  AND "IsActive" = true
+                  AND "ApprovalStatus" = {(int)ApprovalStatus.AppApproved}
               )
-              AND expires_at_utc > {DateTimeOffset.UtcNow}
-            ORDER BY priority DESC, created_at_utc
+              AND "ExpiresAtUtc" > {DateTimeOffset.UtcNow}
+            ORDER BY "Priority" DESC, "CreatedAtUtc"
             FOR UPDATE SKIP LOCKED
             LIMIT 1
             """).FirstOrDefaultAsync(cancellationToken);
