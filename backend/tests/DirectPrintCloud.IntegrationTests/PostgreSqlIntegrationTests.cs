@@ -57,23 +57,26 @@ public sealed class PostgreSqlIntegrationTests
         var user = new User(Guid.NewGuid(), $"queue-{Guid.NewGuid():N}@example.invalid", $"QUEUE-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Queue User");
         var document = new Document(Guid.NewGuid(), organization.Id, user.Id, "test.pdf", "test/key.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
         document.Accept(1);
-        var printer = new Printer(Guid.NewGuid(), organization.Id, "Test Printer", null, null, "test-printer");
-        printer.Approve(null, DateTimeOffset.UtcNow);
+        var agent = new Agent(Guid.NewGuid(), organization.Id, "Test Agent", "test-machine-" + Guid.NewGuid().ToString("N"), "test-credential-hash");
+        agent.Approve();
+        var printer = new Printer(Guid.NewGuid(), organization.Id, "Test Printer", null, agent.Id, "test-printer");
+        printer.Approve(agent.Id, DateTimeOffset.UtcNow);
         var job = new PrintJob(Guid.NewGuid(), organization.Id, document.Id, printer.Id, user.Id, "idem-" + Guid.NewGuid().ToString("N"),
             1, "A4", "Portrait", "Mono", "None", 100, DateTimeOffset.UtcNow.AddHours(1));
         db.Organizations.Add(organization);
         db.Users.Add(user);
+        db.Agents.Add(agent);
         db.Documents.Add(document);
         db.Printers.Add(printer);
         db.PrintJobs.Add(job);
         await db.SaveChangesAsync();
 
-        var lease1 = await TryClaimAsync(job.Id);
-        var lease2 = await TryClaimAsync(job.Id);
+        var lease1 = await TryClaimAsync(job.Id, agent.Id);
+        var lease2 = await TryClaimAsync(job.Id, agent.Id);
         Assert.AreNotEqual(lease1, lease2);
     }
 
-    private async Task<Guid?> TryClaimAsync(Guid jobId)
+    private async Task<Guid?> TryClaimAsync(Guid jobId, Guid agentId)
     {
         var options = new DbContextOptionsBuilder<DirectPrintCloudDbContext>()
             .UseNpgsql(ConnectionString()).Options;
@@ -86,7 +89,7 @@ public sealed class PostgreSqlIntegrationTests
             """).FirstOrDefaultAsync();
         if (job is null) return null;
         var leaseId = Guid.NewGuid();
-        job.Claim(leaseId, Guid.NewGuid(), DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow);
+        job.Claim(leaseId, agentId, DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow);
         await db.SaveChangesAsync();
         await transaction.CommitAsync();
         return leaseId;
