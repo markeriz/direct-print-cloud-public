@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "directprintcloud.application": {
+        "type": "Project",
+        "dependencies": {
+          "DirectPrintCloud.Contracts": "[1.0.0, )",
+          "DirectPrintCloud.Domain": "[1.0.0, )"
+        }
+      },
+      "directprintcloud.contracts": {
+        "type": "Project"
+      },
+      "directprintcloud.domain": {
+        "type": "Project"
+      }
+    }
+  }
+}

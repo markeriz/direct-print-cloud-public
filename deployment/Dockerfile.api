@@ -1,0 +1,14 @@
+FROM mcr.microsoft.com/dotnet/sdk:10.0.405 AS build
+WORKDIR /src
+COPY Directory.Build.props ./
+COPY backend/Directory.Build.props backend/Directory.Build.props
+COPY backend/src backend/src
+RUN dotnet restore backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --locked-mode && \
+    dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-restore --output /out
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.16 AS runtime
+WORKDIR /app
+COPY --from=build /out .
+ENV ASPNETCORE_URLS=http://+:8080
+EXPOSE 8080
+ENTRYPOINT ["dotnet", "DirectPrintCloud.Api.dll"]

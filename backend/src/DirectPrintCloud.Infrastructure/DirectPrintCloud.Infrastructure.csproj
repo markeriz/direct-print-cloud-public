@@ -1,0 +1,15 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\DirectPrintCloud.Application\DirectPrintCloud.Application.csproj" />
+    <ProjectReference Include="..\DirectPrintCloud.Domain\DirectPrintCloud.Domain.csproj" />
+    <ProjectReference Include="..\DirectPrintCloud.Contracts\DirectPrintCloud.Contracts.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>
