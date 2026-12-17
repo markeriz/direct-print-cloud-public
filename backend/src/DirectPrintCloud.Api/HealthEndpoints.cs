@@ -9,17 +9,35 @@ public static class HealthEndpoints
             status = HealthStatus.Healthy.ToString(),
             service = "DirectPrintCloud.Api"
         }));
-
-        app.MapGet("/health/ready", () => Results.Json(new
+        app.MapGet("/health/ready", async (IServiceProvider services, CancellationToken cancellationToken) =>
         {
-            status = HealthStatus.Unhealthy.ToString(),
-            reason = "Backend dependencies are not configured in this phase."
-        }, statusCode: StatusCodes.Status503ServiceUnavailable));
-
-        app.MapGet("/health", () => Results.Json(new
+            try
+            {
+                var db = services.GetRequiredService<DirectPrintCloud.Infrastructure.Persistence.DirectPrintCloudDbContext>();
+                if (!await db.Database.CanConnectAsync(cancellationToken))
+                {
+                    return Results.Json(new { status = HealthStatus.Unhealthy.ToString(), reason = "Database unavailable." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
+                return Results.Json(new { status = HealthStatus.Healthy.ToString(), service = "DirectPrintCloud.Api" });
+            }
+            catch
+            {
+                return Results.Json(new { status = HealthStatus.Unhealthy.ToString(), reason = "Database unavailable." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+        });
+        app.MapGet("/health", async (IServiceProvider services, CancellationToken cancellationToken) =>
         {
-            status = HealthStatus.Unhealthy.ToString(),
-            reason = "Backend readiness is pending database and storage configuration."
-        }, statusCode: StatusCodes.Status503ServiceUnavailable));
+            try
+            {
+                var db = services.GetRequiredService<DirectPrintCloud.Infrastructure.Persistence.DirectPrintCloudDbContext>();
+                if (!await db.Database.CanConnectAsync(cancellationToken))
+                    return Results.Json(new { status = HealthStatus.Unhealthy.ToString(), reason = "Database unavailable." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+                return Results.Json(new { status = HealthStatus.Healthy.ToString(), service = "DirectPrintCloud.Api" });
+            }
+            catch
+            {
+                return Results.Json(new { status = HealthStatus.Unhealthy.ToString(), reason = "Database unavailable." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+        });
     }
 }

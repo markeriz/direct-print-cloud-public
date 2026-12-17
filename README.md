@@ -56,7 +56,27 @@ dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --co
 dotnet run --project backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj
 ```
 
-The development launch profile uses `http://localhost:5288`. Backend test projects are excluded from this source candidate.
+The development launch profile uses `http://localhost:5288`.
+
+Backend foundation includes organizations, users, memberships, refresh-token hashing, printers, agents, private PDF documents, print jobs, job events, audit events, agent polling, and PostgreSQL migrations. Backend test projects are included for unit and PostgreSQL integration validation.
+
+Unit tests:
+
+```bash
+dotnet test backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --configuration Release
+```
+
+PostgreSQL integration tests require a disposable database:
+
+```bash
+ConnectionStrings__TestDatabase='Host=localhost;Database=directprintcloud_test;Username=directprintcloud;Password=replace-me' dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release
+```
+
+Apply migrations only with an explicit database connection:
+
+```bash
+dotnet ef database update --project backend/src/DirectPrintCloud.Infrastructure/DirectPrintCloud.Infrastructure.csproj --startup-project backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj
+```
 
 ## Admin Web
 

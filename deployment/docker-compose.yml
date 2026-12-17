@@ -24,7 +24,8 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:8080
-      PRIVATE_STORAGE_PATH: /var/lib/directprintcloud/documents
+      DocumentStorage__RootPath: /var/lib/directprintcloud/documents
+      ConnectionStrings__DirectPrintCloud: Host=postgres;Database=directprintcloud;Username=directprintcloud;Password=${POSTGRES_PASSWORD}
     depends_on:
       postgres:
         condition: service_healthy
