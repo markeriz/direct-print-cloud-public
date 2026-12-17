@@ -19,6 +19,22 @@ jobs:
     name: Backend
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: directprintcloud_test
+          POSTGRES_USER: directprintcloud
+          POSTGRES_PASSWORD: directprintcloud_test_placeholder
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U directprintcloud -d directprintcloud_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      ConnectionStrings__TestDatabase: Host=127.0.0.1;Port=5432;Database=directprintcloud_test;Username=directprintcloud;Password=directprintcloud_test_placeholder
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -36,6 +52,18 @@ jobs:
 
       - name: Publish production API
         run: dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-build --output ${{ runner.temp }}/directprintcloud-api
+
+      - name: Restore unit tests
+        run: dotnet restore backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --locked-mode
+
+      - name: Run unit tests
+        run: dotnet test backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --configuration Release --no-restore
+
+      - name: Restore PostgreSQL integration tests
+        run: dotnet restore backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --locked-mode
+
+      - name: Run PostgreSQL integration tests
+        run: dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release
 
   admin:
     name: Admin Web
