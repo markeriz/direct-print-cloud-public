@@ -53,6 +53,9 @@ jobs:
       - name: Publish production API
         run: dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-build --output ${{ runner.temp }}/directprintcloud-api
 
+      - name: Restore unit tests
+        run: dotnet restore backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --locked-mode
+
       - name: Run unit tests
         run: dotnet test backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --configuration Release --no-restore
 
