@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore production API with lockfile
+        run: dotnet restore backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --locked-mode
+
+      - name: Build production API
+        run: dotnet build backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-restore
+
+      - name: Publish production API
+        run: dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-build --output ${{ runner.temp }}/directprintcloud-api
+
+  admin:
+    name: Admin Web
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26.15.0"
+          cache: npm
+          cache-dependency-path: frontend/admin-web/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend/admin-web
+        run: npm ci
+
+      - name: Run unit tests
+        working-directory: frontend/admin-web
+        run: npm test -- --watch=false
+
+      - name: Build production bundle
+        working-directory: frontend/admin-web
+        run: npm run build -- --configuration production
+
+  configuration:
+    name: Configuration
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify Docker Compose placeholder configuration
+        env:
+          POSTGRES_PASSWORD: local-development-placeholder
+        run: docker compose --env-file deployment/.env.example -f deployment/docker-compose.yml config --quiet
