@@ -12,159 +12,158 @@ public sealed class InitialDirectPrintCloudSchema : Migration
     {
         migrationBuilder.Sql("""
 CREATE TABLE organizations (
-  id uuid PRIMARY KEY,
-  name varchar(200) NOT NULL,
-  slug varchar(200) NOT NULL UNIQUE,
-  is_active boolean NOT NULL DEFAULT true,
-  created_at_utc timestamptz NOT NULL,
-  updated_at_utc timestamptz NOT NULL
+  "Id" uuid PRIMARY KEY,
+  "Name" varchar(200) NOT NULL,
+  "Slug" varchar(200) NOT NULL UNIQUE,
+  "IsActive" boolean NOT NULL DEFAULT true,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "UpdatedAtUtc" timestamptz NOT NULL
 );
 
 CREATE TABLE users (
-  id uuid PRIMARY KEY,
-  email varchar(320) NOT NULL,
-  normalized_email varchar(320) NOT NULL UNIQUE,
-  password_hash varchar(512) NOT NULL,
-  display_name varchar(200) NOT NULL,
-  is_active boolean NOT NULL DEFAULT true,
-  created_at_utc timestamptz NOT NULL,
-  updated_at_utc timestamptz NOT NULL,
-  last_login_at_utc timestamptz NULL
+  "Id" uuid PRIMARY KEY,
+  "Email" varchar(320) NOT NULL,
+  "NormalizedEmail" varchar(320) NOT NULL UNIQUE,
+  "PasswordHash" varchar(512) NOT NULL,
+  "DisplayName" varchar(200) NOT NULL,
+  "IsActive" boolean NOT NULL DEFAULT true,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "UpdatedAtUtc" timestamptz NOT NULL,
+  "LastLoginAtUtc" timestamptz NULL
 );
 
 CREATE TABLE organization_memberships (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  role integer NOT NULL,
-  is_active boolean NOT NULL DEFAULT true,
-  created_at_utc timestamptz NOT NULL,
-  UNIQUE (organization_id, user_id)
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE CASCADE,
+  "UserId" uuid NOT NULL REFERENCES users("Id") ON DELETE CASCADE,
+  "Role" integer NOT NULL,
+  "IsActive" boolean NOT NULL DEFAULT true,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  UNIQUE ("OrganizationId", "UserId")
 );
 
 CREATE TABLE refresh_tokens (
-  id uuid PRIMARY KEY,
-  user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token_hash varchar(128) NOT NULL UNIQUE,
-  created_at_utc timestamptz NOT NULL,
-  expires_at_utc timestamptz NOT NULL,
-  revoked_at_utc timestamptz NULL,
-  replaced_by_token_id uuid NULL,
-  created_by_ip_hash varchar(128) NULL
+  "Id" uuid PRIMARY KEY,
+  "UserId" uuid NOT NULL REFERENCES users("Id") ON DELETE CASCADE,
+  "TokenHash" varchar(128) NOT NULL UNIQUE,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "ExpiresAtUtc" timestamptz NOT NULL,
+  "RevokedAtUtc" timestamptz NULL,
+  "ReplacedByTokenId" uuid NULL,
+  "CreatedByIpHash" varchar(128) NULL
 );
-CREATE INDEX ix_refresh_tokens_user_expiry ON refresh_tokens(user_id, expires_at_utc);
+CREATE INDEX ix_refresh_tokens_user_expiry ON refresh_tokens("UserId", "ExpiresAtUtc");
 
 CREATE TABLE agents (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
-  name varchar(200) NOT NULL,
-  machine_identifier varchar(500) NOT NULL,
-  credential_hash varchar(128) NOT NULL,
-  credential_version integer NOT NULL DEFAULT 1,
-  is_active boolean NOT NULL DEFAULT true,
-  approval_status integer NOT NULL,
-  last_heartbeat_at_utc timestamptz NULL,
-  created_at_utc timestamptz NOT NULL,
-  updated_at_utc timestamptz NOT NULL,
-  revoked_at_utc timestamptz NULL,
-  UNIQUE (organization_id, machine_identifier)
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE RESTRICT,
+  "Name" varchar(200) NOT NULL,
+  "MachineIdentifier" varchar(500) NOT NULL,
+  "CredentialHash" varchar(128) NOT NULL,
+  "CredentialVersion" integer NOT NULL DEFAULT 1,
+  "IsActive" boolean NOT NULL DEFAULT true,
+  "ApprovalStatus" integer NOT NULL,
+  "LastHeartbeatAtUtc" timestamptz NULL,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "UpdatedAtUtc" timestamptz NOT NULL,
+  "RevokedAtUtc" timestamptz NULL,
+  UNIQUE ("OrganizationId", "MachineIdentifier")
 );
 
 CREATE TABLE printers (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
-  name varchar(200) NOT NULL,
-  description varchar(1000) NULL,
-  agent_id uuid NULL REFERENCES agents(id) ON DELETE SET NULL,
-  external_printer_identifier varchar(500) NULL,
-  is_active boolean NOT NULL DEFAULT true,
-  approval_status integer NOT NULL,
-  created_at_utc timestamptz NOT NULL,
-  updated_at_utc timestamptz NOT NULL,
-  last_seen_at_utc timestamptz NULL
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE RESTRICT,
+  "Name" varchar(200) NOT NULL,
+  "Description" varchar(1000) NULL,
+  "AgentId" uuid NULL REFERENCES agents("Id") ON DELETE SET NULL,
+  "ExternalPrinterIdentifier" varchar(500) NULL,
+  "IsActive" boolean NOT NULL DEFAULT true,
+  "ApprovalStatus" integer NOT NULL,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "UpdatedAtUtc" timestamptz NOT NULL,
+  "LastSeenAtUtc" timestamptz NULL
 );
-CREATE UNIQUE INDEX ix_printers_org_external ON printers(organization_id, external_printer_identifier);
+CREATE UNIQUE INDEX ix_printers_org_external ON printers("OrganizationId", "ExternalPrinterIdentifier");
 
 CREATE TABLE enrollment_codes (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-  code_hash varchar(128) NOT NULL UNIQUE,
-  expires_at_utc timestamptz NOT NULL,
-  used_at_utc timestamptz NULL,
-  created_at_utc timestamptz NOT NULL
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE CASCADE,
+  "CodeHash" varchar(128) NOT NULL UNIQUE,
+  "ExpiresAtUtc" timestamptz NOT NULL,
+  "UsedAtUtc" timestamptz NULL,
+  "CreatedAtUtc" timestamptz NOT NULL
 );
 
 CREATE TABLE documents (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
-  uploaded_by_user_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-  original_file_name varchar(255) NOT NULL,
-  storage_key varchar(500) NOT NULL,
-  content_type varchar(255) NOT NULL,
-  file_size_bytes bigint NOT NULL,
-  sha256 varchar(64) NOT NULL,
-  page_count integer NULL,
-  created_at_utc timestamptz NOT NULL,
-  expires_at_utc timestamptz NULL,
-  scan_status integer NOT NULL
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE RESTRICT,
+  "UploadedByUserId" uuid NOT NULL REFERENCES users("Id") ON DELETE RESTRICT,
+  "OriginalFileName" varchar(255) NOT NULL,
+  "StorageKey" varchar(500) NOT NULL,
+  "ContentType" varchar(255) NOT NULL,
+  "FileSizeBytes" bigint NOT NULL,
+  "Sha256" varchar(64) NOT NULL,
+  "PageCount" integer NULL,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "ExpiresAtUtc" timestamptz NULL,
+  "ScanStatus" integer NOT NULL
 );
-CREATE INDEX ix_documents_org_sha ON documents(organization_id, sha256);
+CREATE INDEX ix_documents_org_sha ON documents("OrganizationId", "Sha256");
 
 CREATE TABLE print_jobs (
-  id uuid PRIMARY KEY,
-  organization_id uuid NOT NULL REFERENCES organizations(id) ON DELETE RESTRICT,
-  document_id uuid NOT NULL REFERENCES documents(id) ON DELETE RESTRICT,
-  printer_id uuid NOT NULL REFERENCES printers(id) ON DELETE RESTRICT,
-  requested_by_user_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
-  idempotency_key varchar(200) NOT NULL,
-  status integer NOT NULL,
-  copies integer NOT NULL,
-  paper_size varchar(50) NOT NULL,
-  orientation varchar(20) NOT NULL,
-  color_mode varchar(20) NOT NULL,
-  duplex_mode varchar(20) NOT NULL,
-  priority integer NOT NULL,
-  created_at_utc timestamptz NOT NULL,
-  updated_at_utc timestamptz NOT NULL,
-  expires_at_utc timestamptz NOT NULL,
-  lease_id uuid NULL,
-  lease_expires_at_utc timestamptz NULL,
-  assigned_agent_id uuid NULL REFERENCES agents(id) ON DELETE SET NULL,
-  attempt_count integer NOT NULL,
-  last_error_code varchar(100) NULL,
-  last_error_message varchar(2000) NULL,
-  UNIQUE (organization_id, requested_by_user_id, idempotency_key)
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE RESTRICT,
+  "DocumentId" uuid NOT NULL REFERENCES documents("Id") ON DELETE RESTRICT,
+  "PrinterId" uuid NOT NULL REFERENCES printers("Id") ON DELETE RESTRICT,
+  "RequestedByUserId" uuid NOT NULL REFERENCES users("Id") ON DELETE RESTRICT,
+  "IdempotencyKey" varchar(200) NOT NULL,
+  "Status" integer NOT NULL,
+  "Copies" integer NOT NULL,
+  "PaperSize" varchar(50) NOT NULL,
+  "Orientation" varchar(20) NOT NULL,
+  "ColorMode" varchar(20) NOT NULL,
+  "DuplexMode" varchar(20) NOT NULL,
+  "Priority" integer NOT NULL,
+  "CreatedAtUtc" timestamptz NOT NULL,
+  "UpdatedAtUtc" timestamptz NOT NULL,
+  "ExpiresAtUtc" timestamptz NOT NULL,
+  "LeaseId" uuid NULL,
+  "LeaseExpiresAtUtc" timestamptz NULL,
+  "AssignedAgentId" uuid NULL REFERENCES agents("Id") ON DELETE SET NULL,
+  "AttemptCount" integer NOT NULL,
+  "LastErrorCode" varchar(100) NULL,
+  "LastErrorMessage" varchar(2000) NULL,
+  UNIQUE ("OrganizationId", "RequestedByUserId", "IdempotencyKey")
 );
-CREATE INDEX ix_print_jobs_queue ON print_jobs(status, priority, created_at_utc);
-CREATE INDEX ix_print_jobs_lease ON print_jobs(assigned_agent_id, lease_expires_at_utc);
+CREATE INDEX ix_print_jobs_queue ON print_jobs("Status", "Priority", "CreatedAtUtc");
+CREATE INDEX ix_print_jobs_lease ON print_jobs("AssignedAgentId", "LeaseExpiresAtUtc");
 
 CREATE TABLE print_job_events (
-  id uuid PRIMARY KEY,
-  print_job_id uuid NOT NULL REFERENCES print_jobs(id) ON DELETE CASCADE,
-  previous_status integer NULL,
-  new_status integer NOT NULL,
-  event_type varchar(100) NOT NULL,
-  actor_type varchar(50) NOT NULL,
-  actor_id uuid NULL,
-  correlation_id varchar(100) NOT NULL,
-  metadata_json text NULL,
-  created_at_utc timestamptz NOT NULL
+  "Id" uuid PRIMARY KEY,
+  "PrintJobId" uuid NOT NULL REFERENCES print_jobs("Id") ON DELETE CASCADE,
+  "PreviousStatus" integer NULL,
+  "NewStatus" integer NOT NULL,
+  "EventType" varchar(100) NOT NULL,
+  "ActorType" varchar(50) NOT NULL,
+  "ActorId" uuid NULL,
+  "CorrelationId" varchar(100) NOT NULL,
+  "MetadataJson" text NULL,
+  "CreatedAtUtc" timestamptz NOT NULL
 );
-CREATE INDEX ix_print_job_events_job_time ON print_job_events(print_job_id, created_at_utc);
 
 CREATE TABLE audit_events (
-  id uuid PRIMARY KEY,
-  organization_id uuid NULL,
-  actor_user_id uuid NULL,
-  actor_agent_id uuid NULL,
-  action varchar(100) NOT NULL,
-  resource_type varchar(100) NOT NULL,
-  resource_id uuid NULL,
-  correlation_id varchar(100) NOT NULL,
-  metadata_json text NULL,
-  created_at_utc timestamptz NOT NULL
+  "Id" uuid PRIMARY KEY,
+  "OrganizationId" uuid NULL,
+  "ActorUserId" uuid NULL,
+  "ActorAgentId" uuid NULL,
+  "Action" varchar(100) NOT NULL,
+  "ResourceType" varchar(100) NOT NULL,
+  "ResourceId" uuid NULL,
+  "CorrelationId" varchar(100) NOT NULL,
+  "MetadataJson" text NULL,
+  "CreatedAtUtc" timestamptz NOT NULL
 );
-CREATE INDEX ix_audit_events_org_time ON audit_events(organization_id, created_at_utc);
+CREATE INDEX ix_audit_events_org_time ON audit_events("OrganizationId", "CreatedAtUtc");
 """);
     }
 
