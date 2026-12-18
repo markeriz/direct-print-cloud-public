@@ -13,9 +13,22 @@ Production deployment must provide:
 - `DocumentStorage__RootPath`
 
 The API must run with HTTPS termination and a private document volume.
+Serve the administration UI and API on the same origin: the UI calls `/api/v1`,
+and the reverse proxy routes `/api/` to the API. Local Angular development uses
+`frontend/admin-web/proxy.conf.json` to forward `/api` to `http://localhost:5288`.
 
 When TLS terminates at a reverse proxy, configure each trusted proxy IP using
 `ForwardedHeaders__KnownProxies__0` (and subsequent numeric indexes for
 additional proxies). The API honors `X-Forwarded-Proto` only from these known
 proxy addresses. Do not trust forwarded headers from arbitrary clients.
 Authentication and antiforgery cookies are always Secure outside Development.
+
+The authentication API requires an antiforgery request token for registration,
+login, refresh, and logout. The administration UI obtains that token from
+`GET /api/v1/auth/csrf`; refresh credentials remain in an HttpOnly cookie and
+are revoked server-side on logout. Reuse of a rotated refresh credential
+revokes that token family without revoking other sessions for the same user;
+refresh and logout operations within a family are serialized in PostgreSQL.
+The organization-binding migration
+intentionally invalidates legacy refresh credentials because those sessions
+were not bound to an organization.

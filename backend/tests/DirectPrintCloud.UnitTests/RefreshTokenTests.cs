@@ -35,6 +35,8 @@ public sealed class RefreshTokenTests
         token.Revoke(now, replacementId);
 
         Assert.AreEqual(replacementId, token.ReplacedByTokenId);
+        token.Revoke(now.AddMinutes(1));
+        Assert.AreEqual(replacementId, token.ReplacedByTokenId);
     }
 
     [TestMethod]
@@ -58,5 +60,16 @@ public sealed class RefreshTokenTests
         var replacement = new RefreshToken(Guid.NewGuid(), token.UserId, token.OrganizationId, "new", now.AddDays(1), null, token.AbsoluteExpiresAtUtc);
 
         Assert.AreEqual(absoluteExpiry, replacement.AbsoluteExpiresAtUtc);
+    }
+
+    [TestMethod]
+    public void ReplacementInheritsRefreshTokenFamily()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var familyId = Guid.NewGuid();
+        var token = new RefreshToken(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), "old", now.AddDays(1), null, now.AddDays(10), familyId);
+        var replacement = new RefreshToken(Guid.NewGuid(), token.UserId, token.OrganizationId, "new", now.AddDays(1), null, token.AbsoluteExpiresAtUtc, token.FamilyId);
+
+        Assert.AreEqual(familyId, replacement.FamilyId);
     }
 }

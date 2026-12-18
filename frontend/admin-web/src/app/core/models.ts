@@ -1,8 +1,14 @@
 export interface AuthResponse {
   userId: string;
+  organizationId: string;
   accessToken: string;
   accessTokenExpiresAtUtc: string;
-  refreshToken: string;
+}
+
+export interface CsrfResponse {
+  headerName: string;
+  formFieldName: string;
+  requestToken: string;
 }
 
 export interface OrganizationResponse {
