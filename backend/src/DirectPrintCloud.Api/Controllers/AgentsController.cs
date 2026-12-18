@@ -78,10 +78,10 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
     public async Task<IActionResult> Approve(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "approved", a => a.Approve(), cancellationToken);
 
     [HttpPost("{agentId:guid}/reject")]
-    public async Task<IActionResult> Reject(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "rejected", a => a.Reject(), cancellationToken);
+    public async Task<IActionResult> Reject(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "rejected", a => { a.Reject(); return true; }, cancellationToken);
 
     [HttpPost("{agentId:guid}/revoke")]
-    public async Task<IActionResult> Revoke(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "revoked", a => a.Revoke(DateTimeOffset.UtcNow), cancellationToken);
+    public async Task<IActionResult> Revoke(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "revoked", a => { a.Revoke(DateTimeOffset.UtcNow); return true; }, cancellationToken);
 
     [HttpPost("{agentId:guid}/rotate-credentials")]
     public async Task<IActionResult> RotateCredential(Guid agentId, CancellationToken cancellationToken)
@@ -97,13 +97,14 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
         return Ok(new RotateAgentCredentialResponse(agent.Id, credential));
     }
 
-    private async Task<IActionResult> MutateAgentAsync(Guid agentId, string action, Action<Agent> mutate, CancellationToken cancellationToken)
+    private async Task<IActionResult> MutateAgentAsync(Guid agentId, string action, Func<Agent, bool> mutate, CancellationToken cancellationToken)
     {
         var context = await ResolveContextAsync(cancellationToken);
         if (context is null) return Forbid();
         var agent = await db.Agents.SingleOrDefaultAsync(x => x.Id == agentId && x.OrganizationId == context.OrganizationId, cancellationToken);
         if (agent is null) return NotFound();
-        mutate(agent);
+        if (!mutate(agent))
+            return Problem("A revoked Agent cannot be approved again.", statusCode: StatusCodes.Status409Conflict, title: "Conflict");
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), context.OrganizationId, context.UserId, agent.Id, $"agent.{action}", "Agent", agent.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
         return Ok(new AgentResponse(agent.Id, agent.Name, agent.MachineIdentifier, agent.IsActive, agent.ApprovalStatus.ToString(), agent.CredentialVersion, agent.LastHeartbeatAtUtc));
