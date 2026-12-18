@@ -78,6 +78,87 @@ describe('AuthService', () => {
     expect(auth.organizationId()).toBe(authResponse.organizationId);
   });
 
+  it('waits for the current membership role before authorizing protected routes', () => {
+    let state: string | undefined;
+    auth.initializeAuthorization().subscribe(value => state = value);
+    csrfRequest();
+    const refresh = http.expectOne('/api/v1/auth/refresh');
+    refresh.flush(authResponse);
+
+    expect(auth.authorizationState()).toBe('uninitialized');
+    expect(auth.organizationRole()).toBeNull();
+    const memberships = http.expectOne(request =>
+      request.url === '/api/v1/organizations/current/members' &&
+      request.params.get('page') === '1' &&
+      request.params.get('pageSize') === '100'
+    );
+    memberships.flush([{
+      id: 'membership-id',
+      userId: authResponse.userId,
+      email: 'user@example.test',
+      displayName: 'User',
+      role: 'Admin',
+      isActive: true
+    }]);
+
+    expect(state).toBe('ready');
+    expect(auth.authorizationState()).toBe('ready');
+    expect(auth.organizationRole()).toBe('Admin');
+  });
+
+  it('clears role authorization when a refreshed session changes organization context', () => {
+    auth.authenticated.set(true);
+    auth.userId.set(authResponse.userId);
+    auth.organizationId.set('previous-organization');
+    auth.organizationRole.set('Admin');
+    auth.authorizationState.set('ready');
+
+    auth.refreshSession().subscribe();
+    csrfRequest();
+    http.expectOne('/api/v1/auth/refresh').flush({
+      ...authResponse,
+      organizationId: 'new-organization'
+    });
+
+    expect(auth.organizationId()).toBe('new-organization');
+    expect(auth.organizationRole()).toBeNull();
+    expect(auth.authorizationState()).toBe('uninitialized');
+  });
+
+  it('fails closed when the membership role cannot be read', () => {
+    let state: string | undefined;
+    auth.initializeAuthorization().subscribe(value => state = value);
+    csrfRequest();
+    http.expectOne('/api/v1/auth/refresh').flush(authResponse);
+    http.expectOne(request => request.url === '/api/v1/organizations/current/members')
+      .flush({}, { status: 403, statusText: 'Forbidden' });
+
+    expect(state).toBe('forbidden');
+    expect(auth.authenticated()).toBe(false);
+    expect(auth.organizationRole()).toBeNull();
+  });
+
+  it('does not initialize a session after a CSRF endpoint failure', () => {
+    let state: string | undefined;
+    auth.initializeAuthorization().subscribe(value => state = value);
+    http.expectOne('/api/v1/auth/csrf').flush({}, { status: 400, statusText: 'Bad Request' });
+
+    expect(state).toBe('unavailable');
+    expect(auth.authenticated()).toBe(false);
+    expect(auth.organizationRole()).toBeNull();
+  });
+
+  it('treats a revoked refresh cookie as anonymous', () => {
+    let state: string | undefined;
+    auth.initializeAuthorization().subscribe(value => state = value);
+    csrfRequest();
+    http.expectOne('/api/v1/auth/refresh').flush({}, { status: 403, statusText: 'Forbidden' });
+
+    expect(state).toBe('anonymous');
+    expect(auth.authenticated()).toBe(false);
+    expect(auth.organizationRole()).toBeNull();
+  });
+
   it('shares one rotation across concurrent refresh callers', () => {
     const results: boolean[] = [];
     auth.refreshSession().subscribe(value => results.push(value));
@@ -160,6 +241,8 @@ describe('AuthService', () => {
     const printers = http.expectOne('/api/v1/printers');
     expect(organization.request.headers.get('Authorization')).toBe('Bearer access-token');
     expect(printers.request.headers.get('Authorization')).toBe('Bearer access-token');
+    expect(organization.request.headers.get('X-Organization-Id')).toBe('organization-id');
+    expect(printers.request.headers.get('X-Organization-Id')).toBe('organization-id');
     organization.flush({ id: 'organization-id' });
     printers.flush([]);
 

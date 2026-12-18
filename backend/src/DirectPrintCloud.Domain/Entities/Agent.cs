@@ -29,7 +29,14 @@ public sealed class Agent
         CredentialHash = credentialHash;
     }
 
-    public void Approve() { ApprovalStatus = ApprovalStatus.AppApproved; IsActive = true; UpdatedAtUtc = DateTimeOffset.UtcNow; }
+    public bool Approve()
+    {
+        if (ApprovalStatus == ApprovalStatus.Revoked || RevokedAtUtc.HasValue) return false;
+        ApprovalStatus = ApprovalStatus.AppApproved;
+        IsActive = true;
+        UpdatedAtUtc = DateTimeOffset.UtcNow;
+        return true;
+    }
     public void Reject() { ApprovalStatus = ApprovalStatus.Rejected; IsActive = false; UpdatedAtUtc = DateTimeOffset.UtcNow; }
     public void Revoke(DateTimeOffset now) { ApprovalStatus = ApprovalStatus.Revoked; IsActive = false; RevokedAtUtc = now; UpdatedAtUtc = now; }
     public void RotateCredential(string credentialHash, DateTimeOffset now) { CredentialHash = credentialHash; CredentialVersion++; UpdatedAtUtc = now; }

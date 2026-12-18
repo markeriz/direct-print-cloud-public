@@ -684,6 +684,41 @@ public sealed class AuthenticationHttpTests
     }
 
     [TestMethod]
+    public async Task AgentApproval_RejectsReactivatingRevokedAgent()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var agentId = Guid.NewGuid();
+        await using (var db = await OpenDbAsync())
+        {
+            var agent = new DirectPrintCloud.Domain.Entities.Agent(
+                agentId, session.OrganizationId, "Revoked Agent", $"machine-{Guid.NewGuid():N}", "credential-hash");
+            agent.Revoke(DateTimeOffset.UtcNow);
+            db.Agents.Add(agent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Post, $"/api/v1/agents/{agentId}/approve",
+                session.AccessToken, session.OrganizationId.ToString());
+            Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+
+            await using var verifyDb = await OpenDbAsync();
+            var persistedAgent = await verifyDb.Agents.SingleAsync(x => x.Id == agentId);
+            Assert.IsFalse(persistedAgent.IsActive);
+            Assert.AreEqual(DirectPrintCloud.Domain.Enums.ApprovalStatus.Revoked, persistedAgent.ApprovalStatus);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM agents WHERE \"Id\" = {agentId}");
+        }
+    }
+
+    [TestMethod]
     public async Task EnrollmentCode_CannotEnrollAgentAfterOrganizationDeactivation()
     {
         await using var factory = new AuthenticationFactory(ConnectionString());
