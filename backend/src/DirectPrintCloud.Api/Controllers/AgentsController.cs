@@ -38,6 +38,8 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
         var hash = CryptoHelper.Sha256Hex(request.Code);
         var enrollment = await db.EnrollmentCodes.Include(x => x.Organization).SingleOrDefaultAsync(x => x.CodeHash == hash, cancellationToken);
         if (enrollment is null) return Problem("Enrollment code is invalid.", statusCode: 400, title: "Invalid enrollment code");
+        if (!enrollment.Organization.IsActive)
+            return Problem("The organization is inactive.", statusCode: 403, title: "Forbidden");
         if (!enrollment.IsUsable(DateTimeOffset.UtcNow)) return Problem("Enrollment code is expired or already used.", statusCode: 409, title: "Conflict");
         if (await db.Agents.AnyAsync(x => x.OrganizationId == enrollment.OrganizationId && x.MachineIdentifier == request.MachineIdentifier.Trim(), cancellationToken))
             return Problem("Machine is already enrolled.", statusCode: 409, title: "Conflict");

@@ -2,8 +2,12 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Collections.Concurrent;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
 using DirectPrintCloud.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -22,6 +26,7 @@ namespace DirectPrintCloud.IntegrationTests;
 public sealed class AuthenticationHttpTests
 {
     private static readonly ConcurrentDictionary<Guid, Guid> CreatedTestAccounts = new();
+    private const string TestSigningKey = "stage6b-http-test-signing-key-32bytes-minimum";
 
     private static string ConnectionString()
     {
@@ -430,6 +435,228 @@ public sealed class AuthenticationHttpTests
     }
 
     [TestMethod]
+    public async Task ExistingAccessToken_ValidatesHeaderSelectedOrganizationState()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var selectedOrganizationId = await CreateOrganizationForUserAsync(session.Email, addMembership: true);
+
+        try
+        {
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, "/api/v1/documents", session.AccessToken, selectedOrganizationId.ToString()))
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+
+            await using (var db = await OpenDbAsync())
+            {
+                var organization = await db.Organizations.SingleAsync(x => x.Id == selectedOrganizationId);
+                organization.SetActive(false);
+                await db.SaveChangesAsync();
+            }
+
+            await AssertProtectedEndpointsUnauthorizedAsync(
+                factory, session.AccessToken, selectedOrganizationId.ToString());
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Post, "/api/v1/agents/enrollment-codes",
+                session.AccessToken, selectedOrganizationId.ToString()))
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+            await using (var db = await OpenDbAsync())
+                Assert.IsFalse(await db.EnrollmentCodes.AnyAsync(x => x.OrganizationId == selectedOrganizationId));
+
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, "/api/v1/documents", session.AccessToken))
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+        }
+        finally
+        {
+            await DeleteOrganizationAsync(selectedOrganizationId);
+        }
+    }
+
+    [TestMethod]
+    public async Task BearerValidation_RejectsInvalidOrUnlinkedOrganizationHeadersAndClaims()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var unlinkedOrganizationId = await CreateOrganizationForUserAsync(session.Email, addMembership: false);
+
+        try
+        {
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, "/api/v1/documents", session.AccessToken, "invalid"))
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, "/api/v1/documents",
+                session.AccessToken, unlinkedOrganizationId.ToString()))
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+            using (var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, "/api/v1/documents", session.AccessToken))
+                Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+
+            Guid userId;
+            await using (var db = await OpenDbAsync())
+                userId = (await db.Users.SingleAsync(x =>
+                    x.NormalizedEmail == session.Email.ToUpperInvariant())).Id;
+
+            foreach (var organizationClaim in new string?[] { null, "invalid" })
+            {
+                var token = CreateAccessToken(userId, organizationClaim);
+                using var response = await SendBearerRequestAsync(
+                    factory, HttpMethod.Get, "/api/v1/auth/me", token);
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+            }
+        }
+        finally
+        {
+            await DeleteOrganizationAsync(unlinkedOrganizationId);
+        }
+    }
+
+    [TestMethod]
+    public async Task BearerValidation_FailsClosedWhenDatabaseIsUnavailable()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var unavailableConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString())
+        {
+            Host = "127.0.0.1",
+            Port = 1,
+            Timeout = 1,
+            CommandTimeout = 1,
+            Pooling = false
+        }.ConnectionString;
+
+        var actionProbe = new ActionProbe();
+        await using var unavailableFactory = new AuthenticationFactory(unavailableConnectionString)
+            .WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+            {
+                services.Configure<MvcOptions>(options =>
+                    options.Filters.Add(new ProbeActionFilter(actionProbe)));
+            }));
+        using var response = await SendBearerRequestAsync(
+            unavailableFactory, HttpMethod.Get, "/api/v1/auth/me", session.AccessToken);
+        Assert.AreEqual(HttpStatusCode.InternalServerError, response.StatusCode);
+        Assert.IsFalse(actionProbe.ActionReached);
+    }
+
+    [TestMethod]
+    public async Task AgentCredentials_RejectInactiveOrganizationAcrossPollingRoutes()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var credential = DirectPrintCloud.Api.Security.CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new DirectPrintCloud.Domain.Entities.Organization(
+                organizationId, "Inactive Agent Org", $"agent-{Guid.NewGuid():N}");
+            var agent = new DirectPrintCloud.Domain.Entities.Agent(
+                agentId, organizationId, "HTTP Test Agent", $"machine-{Guid.NewGuid():N}",
+                DirectPrintCloud.Api.Security.CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            organization.SetActive(false);
+            db.Organizations.Add(organization);
+            db.Agents.Add(agent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var requests = new (HttpMethod Method, string Path, object? Body)[]
+            {
+                (HttpMethod.Post, "/api/v1/agent/heartbeat", null),
+                (HttpMethod.Post, "/api/v1/agent/jobs/claim", null),
+                (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/renew", new { leaseId = Guid.NewGuid() }),
+                (HttpMethod.Get, $"/api/v1/agent/jobs/{Guid.NewGuid()}/document", null),
+                (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/events", new
+                {
+                    status = "DOWNLOADING",
+                    correlationId = Guid.NewGuid().ToString("N")
+                }),
+                (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/complete", null)
+            };
+
+            var client = CreateClient(factory);
+            foreach (var (method, path, body) in requests)
+            {
+                using var request = new HttpRequestMessage(method, path);
+                request.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+                if (body is not null)
+                    request.Content = JsonContent.Create(body);
+                using var response = await client.SendAsync(request);
+                Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode, path);
+            }
+
+            await using var verifyDb = await OpenDbAsync();
+            Assert.IsNull((await verifyDb.Agents.SingleAsync(x => x.Id == agentId)).LastHeartbeatAtUtc);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM agents WHERE \"Id\" = {agentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task EnrollmentCode_CannotEnrollAgentAfterOrganizationDeactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var machineIdentifier = $"machine-{Guid.NewGuid():N}";
+        string? enrollmentCode = null;
+
+        try
+        {
+            using (var codeResponse = await SendBearerRequestAsync(
+                factory, HttpMethod.Post, "/api/v1/agents/enrollment-codes", session.AccessToken))
+            {
+                Assert.AreEqual(HttpStatusCode.OK, codeResponse.StatusCode);
+                using var body = JsonDocument.Parse(await codeResponse.Content.ReadAsStringAsync());
+                enrollmentCode = body.RootElement.GetProperty("code").GetString();
+                Assert.IsFalse(string.IsNullOrWhiteSpace(enrollmentCode));
+            }
+
+            await using (var db = await OpenDbAsync())
+            {
+                var organization = await db.Organizations.SingleAsync(x => x.Id == session.OrganizationId);
+                organization.SetActive(false);
+                await db.SaveChangesAsync();
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agents/enroll")
+            {
+                Content = JsonContent.Create(new
+                {
+                    code = enrollmentCode,
+                    name = "HTTP Test Agent",
+                    machineIdentifier
+                })
+            };
+            using var client = CreateClient(factory);
+            using var response = await client.SendAsync(request);
+            Assert.AreEqual(HttpStatusCode.Forbidden, response.StatusCode);
+
+            await using var verifyDb = await OpenDbAsync();
+            var storedCode = await verifyDb.EnrollmentCodes.SingleAsync(x =>
+                x.CodeHash == DirectPrintCloud.Api.Security.CryptoHelper.Sha256Hex(enrollmentCode!));
+            Assert.IsNull(storedCode.UsedAtUtc);
+            Assert.IsFalse(await verifyDb.Agents.AnyAsync(x => x.MachineIdentifier == machineIdentifier));
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"DELETE FROM agents WHERE \"OrganizationId\" = {session.OrganizationId} AND \"MachineIdentifier\" = {machineIdentifier}");
+        }
+    }
+
+    [TestMethod]
     public async Task LegacySchemaUpgrade_InvalidatesPreOrganizationRefreshCredentials()
     {
         var schema = "stage6b_upgrade_" + Guid.NewGuid().ToString("N");
@@ -659,6 +886,51 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
         return new SessionState(refreshCookie, refreshSetCookie, csrf, accessToken, session.OrganizationId, session.Id, email, password);
     }
 
+    private static async Task<Guid> CreateOrganizationForUserAsync(string email, bool addMembership)
+    {
+        var organizationId = Guid.NewGuid();
+        await using var db = await OpenDbAsync();
+        var organization = new DirectPrintCloud.Domain.Entities.Organization(
+            organizationId, "Additional HTTP Test Org", $"http-{Guid.NewGuid():N}");
+        db.Organizations.Add(organization);
+        if (addMembership)
+        {
+            var user = await db.Users.SingleAsync(x => x.NormalizedEmail == email.ToUpperInvariant());
+            db.OrganizationMemberships.Add(new DirectPrintCloud.Domain.Entities.OrganizationMembership(
+                Guid.NewGuid(), organizationId, user.Id, DirectPrintCloud.Domain.Enums.OrganizationRole.Owner));
+        }
+        await db.SaveChangesAsync();
+        return organizationId;
+    }
+
+    private static async Task DeleteOrganizationAsync(Guid organizationId)
+    {
+        await using var db = await OpenDbAsync();
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+    }
+
+    private static string CreateAccessToken(Guid userId, string? organizationId)
+    {
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, userId.ToString())
+        };
+        if (organizationId is not null)
+            claims.Add(new Claim("organization_id", organizationId));
+
+        var token = new JwtSecurityToken(
+            issuer: "DirectPrintCloud",
+            audience: "DirectPrintCloud.Api",
+            claims: claims,
+            notBefore: DateTime.UtcNow.AddSeconds(-1),
+            expires: DateTime.UtcNow.AddMinutes(5),
+            signingCredentials: new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(TestSigningKey)),
+                SecurityAlgorithms.HmacSha256));
+        return new JwtSecurityTokenHandler().WriteToken(token);
+    }
+
     private static async Task<HttpResponseMessage> SendRefreshAsync(
         WebApplicationFactory<Program> factory, SessionState session, string? csrfToken,
         Guid? requestedOrganizationId = null, Guid? requestedRefreshTokenId = null)
@@ -804,7 +1076,7 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
     }
 
     private static async Task AssertProtectedEndpointsUnauthorizedAsync(
-        WebApplicationFactory<Program> factory, string accessToken)
+        WebApplicationFactory<Program> factory, string accessToken, string? organizationHeader = null)
     {
         foreach (var path in new[]
         {
@@ -816,13 +1088,15 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
             "/api/v1/print-jobs"
         })
         {
-            using var response = await SendBearerRequestAsync(factory, HttpMethod.Get, path, accessToken);
+            using var response = await SendBearerRequestAsync(
+                factory, HttpMethod.Get, path, accessToken, organizationHeader);
             Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode, path);
         }
     }
 
     private static async Task<HttpResponseMessage> SendBearerRequestAsync(
-        WebApplicationFactory<Program> factory, HttpMethod method, string path, string accessToken)
+        WebApplicationFactory<Program> factory, HttpMethod method, string path, string accessToken,
+        string? organizationHeader = null)
     {
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
@@ -831,6 +1105,8 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
         });
         var request = new HttpRequestMessage(method, path);
         request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
+        if (organizationHeader is not null)
+            request.Headers.TryAddWithoutValidation("X-Organization-Id", organizationHeader);
         return await client.SendAsync(request);
     }
 
@@ -866,6 +1142,21 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
         Guid OrganizationId, Guid RefreshTokenId, string Email, string Password);
     private sealed record CsrfInfo(string HeaderName, string RequestToken, string Cookie, string SetCookie);
 
+    private sealed class ActionProbe
+    {
+        public bool ActionReached { get; set; }
+    }
+
+    private sealed class ProbeActionFilter(ActionProbe probe) : IAsyncActionFilter
+    {
+        public Task OnActionExecutionAsync(ActionExecutingContext context, ActionExecutionDelegate next)
+        {
+            probe.ActionReached = true;
+            context.Result = new OkResult();
+            return Task.CompletedTask;
+        }
+    }
+
     private sealed class AuthenticationFactory : WebApplicationFactory<Program>
     {
         private readonly string connectionString;
@@ -886,7 +1177,7 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DirectPrintCloud"] = connectionString,
-                    ["Jwt:SigningKey"] = "stage6b-http-test-signing-key-32bytes-minimum",
+                    ["Jwt:SigningKey"] = TestSigningKey,
                     ["Jwt:Issuer"] = "DirectPrintCloud",
                     ["Jwt:Audience"] = "DirectPrintCloud.Api"
                 });
@@ -908,7 +1199,7 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
                         ValidAudience = "DirectPrintCloud.Api",
                         ValidateIssuerSigningKey = true,
                         IssuerSigningKey = new SymmetricSecurityKey(
-                            Encoding.UTF8.GetBytes("stage6b-http-test-signing-key-32bytes-minimum")),
+                            Encoding.UTF8.GetBytes(TestSigningKey)),
                         ValidateLifetime = true,
                         ClockSkew = TimeSpan.Zero,
                         ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }

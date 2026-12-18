@@ -87,21 +87,37 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     ?? context.Principal?.FindFirstValue("sub");
                 var organizationValue = context.Principal?.FindFirstValue("organization_id");
                 if (!Guid.TryParse(userValue, out var userId)
-                    || !Guid.TryParse(organizationValue, out var organizationId))
+                    || !Guid.TryParse(organizationValue, out var tokenOrganizationId))
                 {
                     context.Fail("The access token is not bound to an active organization membership.");
                     return;
                 }
 
+                var organizationId = tokenOrganizationId;
+                if (context.HttpContext.Request.Headers.TryGetValue("X-Organization-Id", out var requestedOrganizationIds)
+                    && (requestedOrganizationIds.Count != 1
+                        || !Guid.TryParse(requestedOrganizationIds[0], out organizationId)))
+                {
+                    context.Fail("The access token is not bound to an active organization membership.");
+                    return;
+                }
+
+                var requiredOrganizationIds = tokenOrganizationId == organizationId
+                    ? new[] { tokenOrganizationId }
+                    : new[] { tokenOrganizationId, organizationId };
                 var db = context.HttpContext.RequestServices.GetRequiredService<DirectPrintCloudDbContext>();
-                var hasActiveMembership = await db.OrganizationMemberships.AnyAsync(
-                    x => x.UserId == userId
-                        && x.OrganizationId == organizationId
-                        && x.IsActive
-                        && x.User.IsActive
-                        && x.Organization.IsActive,
-                    context.HttpContext.RequestAborted);
-                if (!hasActiveMembership)
+                var activeOrganizationIds = await db.OrganizationMemberships
+                    .Where(
+                        x => x.UserId == userId
+                            && requiredOrganizationIds.Contains(x.OrganizationId)
+                            && x.IsActive
+                            && x.User.IsActive
+                            && x.Organization.IsActive)
+                    .Select(x => x.OrganizationId)
+                    .Distinct()
+                    .ToListAsync(
+                        context.HttpContext.RequestAborted);
+                if (requiredOrganizationIds.Any(requiredOrganizationId => !activeOrganizationIds.Contains(requiredOrganizationId)))
                     context.Fail("The access token is not bound to an active organization membership.");
             }
         };

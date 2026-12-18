@@ -146,7 +146,9 @@ public sealed class AgentPollingController(DirectPrintCloudDbContext db, IConfig
         var credential = Request.Headers["X-Agent-Credential"].FirstOrDefault();
         if (string.IsNullOrWhiteSpace(credential)) return null;
         var hash = CryptoHelper.Sha256Hex(credential);
-        var agent = await db.Agents.SingleOrDefaultAsync(x => x.CredentialHash == hash, cancellationToken);
+        var agent = await db.Agents.SingleOrDefaultAsync(
+            x => x.CredentialHash == hash && x.Organization.IsActive,
+            cancellationToken);
         if (agent is null || !agent.IsActive || agent.ApprovalStatus != ApprovalStatus.AppApproved) return null;
         return agent;
     }
