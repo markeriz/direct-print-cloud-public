@@ -19,6 +19,42 @@ jobs:
     name: Backend
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore production API with lockfile
+        run: dotnet restore backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --locked-mode
+
+      - name: Build production API
+        run: dotnet build backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-restore
+
+      - name: Publish production API
+        run: dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-build --output ${{ runner.temp }}/directprintcloud-api
+
+      - name: Restore unit tests
+        run: dotnet restore backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --locked-mode
+
+      - name: Run unit tests
+        run: dotnet test backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --configuration Release --no-restore --logger "trx;LogFileName=unit-tests.trx"
+
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-unit-test-results
+          path: backend/tests/DirectPrintCloud.UnitTests/TestResults/**/*.trx
+          if-no-files-found: warn
+
+  postgresql-integration:
+    name: PostgreSQL Integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     services:
       postgres:
         image: postgres:18-alpine
@@ -44,26 +80,19 @@ jobs:
         with:
           dotnet-version: "10.0.x"
 
-      - name: Restore production API with lockfile
-        run: dotnet restore backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --locked-mode
-
-      - name: Build production API
-        run: dotnet build backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-restore
-
-      - name: Publish production API
-        run: dotnet publish backend/src/DirectPrintCloud.Api/DirectPrintCloud.Api.csproj --configuration Release --no-build --output ${{ runner.temp }}/directprintcloud-api
-
-      - name: Restore unit tests
-        run: dotnet restore backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --locked-mode
-
-      - name: Run unit tests
-        run: dotnet test backend/tests/DirectPrintCloud.UnitTests/DirectPrintCloud.UnitTests.csproj --configuration Release --no-restore
-
       - name: Restore PostgreSQL integration tests
         run: dotnet restore backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --locked-mode
 
       - name: Run PostgreSQL integration tests
-        run: dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release
+        run: dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release --logger "trx;LogFileName=postgresql-integration-tests.trx"
+
+      - name: Upload PostgreSQL integration test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-postgresql-integration-test-results
+          path: backend/tests/DirectPrintCloud.IntegrationTests/TestResults/**/*.trx
+          if-no-files-found: warn
 
   admin:
     name: Admin Web

@@ -45,14 +45,20 @@ CREATE TABLE organization_memberships (
 CREATE TABLE refresh_tokens (
   "Id" uuid PRIMARY KEY,
   "UserId" uuid NOT NULL REFERENCES users("Id") ON DELETE CASCADE,
+  "OrganizationId" uuid NOT NULL REFERENCES organizations("Id") ON DELETE CASCADE,
   "TokenHash" varchar(128) NOT NULL UNIQUE,
   "CreatedAtUtc" timestamptz NOT NULL,
   "ExpiresAtUtc" timestamptz NOT NULL,
+  "AbsoluteExpiresAtUtc" timestamptz NOT NULL DEFAULT NOW() + INTERVAL '30 days',
   "RevokedAtUtc" timestamptz NULL,
   "ReplacedByTokenId" uuid NULL,
+  "LastUsedAtUtc" timestamptz NOT NULL DEFAULT NOW(),
   "CreatedByIpHash" varchar(128) NULL
 );
 CREATE INDEX ix_refresh_tokens_user_expiry ON refresh_tokens("UserId", "ExpiresAtUtc");
+CREATE INDEX ix_refresh_tokens_expiry_last_used ON refresh_tokens("ExpiresAtUtc", "LastUsedAtUtc");
+CREATE INDEX ix_refresh_tokens_absolute_expiry ON refresh_tokens("AbsoluteExpiresAtUtc");
+CREATE INDEX ix_refresh_tokens_org_user ON refresh_tokens("OrganizationId", "UserId");
 
 CREATE TABLE agents (
   "Id" uuid PRIMARY KEY,

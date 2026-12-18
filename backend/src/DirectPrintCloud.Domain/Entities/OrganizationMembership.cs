@@ -11,6 +11,7 @@ public sealed class OrganizationMembership
     public User User { get; private set; } = null!;
     public OrganizationRole Role { get; private set; }
     public bool IsActive { get; private set; } = true;
+    public DateTimeOffset? LastDeactivatedAtUtc { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; } = DateTimeOffset.UtcNow;
 
     private OrganizationMembership() { }
@@ -24,5 +25,10 @@ public sealed class OrganizationMembership
     }
 
     public void SetRole(OrganizationRole role) => Role = role;
-    public void SetActive(bool active) => IsActive = active;
+    public void SetActive(bool active)
+    {
+        if (IsActive && !active)
+            LastDeactivatedAtUtc = DateTimeOffset.UtcNow;
+        IsActive = active;
+    }
 }
