@@ -160,6 +160,7 @@ export class AuthService {
       switchMap(memberships => {
         const currentMembership = memberships.find(member => member.userId === userId);
         if (currentMembership) {
+          if (!currentMembership.isActive) return of(null);
           return of(currentMembership.role === 'Owner' || currentMembership.role === 'Admin' || currentMembership.role === 'User'
             ? currentMembership.role
             : null);

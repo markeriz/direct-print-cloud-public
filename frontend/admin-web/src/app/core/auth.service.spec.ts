@@ -138,6 +138,27 @@ describe('AuthService', () => {
     expect(auth.organizationRole()).toBeNull();
   });
 
+  it('fails closed when the current membership is inactive', () => {
+    let state: string | undefined;
+    auth.initializeAuthorization().subscribe(value => state = value);
+    csrfRequest();
+    http.expectOne('/api/v1/auth/refresh').flush(authResponse);
+    http.expectOne(request =>
+      request.url === '/api/v1/organizations/current/members'
+    ).flush([{
+      id: 'membership-id',
+      userId: authResponse.userId,
+      email: 'user@example.test',
+      displayName: 'User',
+      role: 'Admin',
+      isActive: false
+    }]);
+
+    expect(state).toBe('forbidden');
+    expect(auth.authenticated()).toBe(false);
+    expect(auth.organizationRole()).toBeNull();
+  });
+
   it('does not initialize a session after a CSRF endpoint failure', () => {
     let state: string | undefined;
     auth.initializeAuthorization().subscribe(value => state = value);
