@@ -379,6 +379,32 @@ public sealed class AuthenticationHttpTests
     }
 
     [TestMethod]
+    public async Task ExistingAccessToken_IsRejectedAfterMembershipDeactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var membership = await db.OrganizationMemberships.SingleAsync(
+                x => x.OrganizationId == session.OrganizationId);
+            membership.SetActive(false);
+            await db.SaveChangesAsync();
+        }
+
+        await AssertProtectedEndpointsUnauthorizedAsync(factory, session.AccessToken);
+        using (var response = await SendBearerRequestAsync(
+            factory, HttpMethod.Post, "/api/v1/agents/enrollment-codes", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        await using (var db = await OpenDbAsync())
+            Assert.IsFalse(await db.EnrollmentCodes.AnyAsync(x => x.OrganizationId == session.OrganizationId));
+
+        Assert.AreEqual(HttpStatusCode.Forbidden,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+    }
+
+    [TestMethod]
     public async Task ExistingAccessToken_IsRejectedAfterOrganizationDeactivation()
     {
         await using var factory = new AuthenticationFactory(ConnectionString());
