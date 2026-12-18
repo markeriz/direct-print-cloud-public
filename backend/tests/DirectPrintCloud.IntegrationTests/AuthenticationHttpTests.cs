@@ -212,6 +212,8 @@ public sealed class AuthenticationHttpTests
     private static async Task<SessionState> CreateSessionAsync(
         WebApplicationFactory<Program> factory, bool useHttps = true, bool forwardedHttps = false)
     {
+        await EnsureDatabaseMigratedAsync();
+
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             HandleCookies = false,
@@ -323,6 +325,11 @@ public sealed class AuthenticationHttpTests
         var db = new DirectPrintCloudDbContext(options);
         await db.Database.MigrateAsync();
         return db;
+    }
+
+    private static async Task EnsureDatabaseMigratedAsync()
+    {
+        await using var db = await OpenDbAsync();
     }
 
     private sealed record SessionState(string RefreshCookie, string RefreshSetCookie, CsrfInfo Csrf, string AccessToken, Guid OrganizationId);
