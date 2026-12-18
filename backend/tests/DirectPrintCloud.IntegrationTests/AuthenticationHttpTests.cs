@@ -737,6 +737,59 @@ public sealed class AuthenticationHttpTests
     }
 
     [TestMethod]
+    public async Task DeactivationCutoffMigration_InvalidatesExistingRefreshCredentials()
+    {
+        var schema = "stage6b_cutoff_" + Guid.NewGuid().ToString("N");
+        var tokenHash = DirectPrintCloud.Api.Security.CryptoHelper.Sha256Hex(
+            "pre-cutoff-refresh-" + Guid.NewGuid().ToString("N"));
+        var organizationId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var now = DateTimeOffset.UtcNow;
+        var schemaConnectionString = new NpgsqlConnectionStringBuilder(ConnectionString()) { SearchPath = schema }.ConnectionString;
+
+        await using (var admin = new NpgsqlConnection(ConnectionString()))
+        {
+            await admin.OpenAsync();
+            await using var createSchema = new NpgsqlCommand($"CREATE SCHEMA \"{schema}\"", admin);
+            await createSchema.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            var options = new DbContextOptionsBuilder<DirectPrintCloudDbContext>()
+                .UseNpgsql(schemaConnectionString).Options;
+            await using var db = new DirectPrintCloudDbContext(options);
+            await db.Database.MigrateAsync("20261218100000_AddRefreshTokenFamily");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+INSERT INTO organizations ("Id", "Name", "Slug", "IsActive", "CreatedAtUtc", "UpdatedAtUtc")
+VALUES ({organizationId}, {"Cutoff Organization"}, {"cutoff-" + Guid.NewGuid().ToString("N")}, {true}, {now}, {now});
+""");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+INSERT INTO users ("Id", "Email", "NormalizedEmail", "PasswordHash", "DisplayName", "IsActive", "CreatedAtUtc", "UpdatedAtUtc")
+VALUES ({userId}, {"cutoff@example.invalid"}, {"CUTOFF@EXAMPLE.INVALID"}, {"test-hash"}, {"Cutoff User"}, {true}, {now}, {now});
+""");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+INSERT INTO organization_memberships ("Id", "OrganizationId", "UserId", "Role", "IsActive", "CreatedAtUtc")
+VALUES ({Guid.NewGuid()}, {organizationId}, {userId}, {0}, {true}, {now});
+""");
+            await db.Database.ExecuteSqlInterpolatedAsync($"""
+INSERT INTO refresh_tokens ("Id", "UserId", "OrganizationId", "TokenHash", "CreatedAtUtc", "ExpiresAtUtc", "AbsoluteExpiresAtUtc", "RevokedAtUtc", "ReplacedByTokenId", "LastUsedAtUtc", "FamilyId")
+VALUES ({Guid.NewGuid()}, {userId}, {organizationId}, {tokenHash}, {now}, {now.AddDays(1)}, {now.AddDays(1)}, {null}, {null}, {now}, {Guid.NewGuid()});
+""");
+
+            await db.Database.MigrateAsync();
+            Assert.IsFalse(await db.RefreshTokens.AnyAsync(x => x.TokenHash == tokenHash));
+        }
+        finally
+        {
+            await using var admin = new NpgsqlConnection(ConnectionString());
+            await admin.OpenAsync();
+            await using var dropSchema = new NpgsqlCommand($"DROP SCHEMA IF EXISTS \"{schema}\" CASCADE", admin);
+            await dropSchema.ExecuteNonQueryAsync();
+        }
+    }
+
+    [TestMethod]
     public async Task LegacySchemaUpgrade_InvalidatesPreOrganizationRefreshCredentials()
     {
         var schema = "stage6b_upgrade_" + Guid.NewGuid().ToString("N");
