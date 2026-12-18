@@ -51,7 +51,7 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
         db.OrganizationMemberships.Add(membership);
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), orgId, userId, null, "organization.registered", "Organization", orgId, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
-        var result = await IssueSessionAsync(user, organization, cancellationToken);
+        var result = await IssueSessionAsync(user, organization, DateTimeOffset.UtcNow, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
         return result;
@@ -65,6 +65,7 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
         if (!await antiforgery.IsRequestValidAsync(HttpContext))
             return Problem("CSRF validation failed.", statusCode: 400, title: "Bad request");
 
+        var issuedAtUtc = DateTimeOffset.UtcNow;
         var normalizedEmail = request.Email.Trim().ToUpperInvariant();
         var user = await db.Users.SingleOrDefaultAsync(x => x.NormalizedEmail == normalizedEmail, cancellationToken);
         if (user is null || !user.IsActive || !PasswordHasher.Verify(request.Password, user.PasswordHash))
@@ -87,12 +88,12 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
             organizationId = memberships[0].OrganizationId;
         }
 
-        user.RecordLogin(DateTimeOffset.UtcNow);
+        user.RecordLogin(issuedAtUtc);
         await db.SaveChangesAsync(cancellationToken);
         var organization = memberships.Single(x => x.OrganizationId == organizationId).Organization;
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), organizationId, user.Id, null, "auth.login", "User", user.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
-        return await IssueSessionAsync(user, organization, cancellationToken);
+        return await IssueSessionAsync(user, organization, issuedAtUtc, cancellationToken);
     }
 
     [AllowAnonymous]
@@ -191,16 +192,27 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
             return Problem("No active organization membership.", statusCode: 403, title: "Forbidden");
         }
 
+        if (WasIssuedBeforeDeactivation(oldToken.CreatedAtUtc, oldToken.User.LastDeactivatedAtUtc)
+            || WasIssuedBeforeDeactivation(oldToken.CreatedAtUtc, membership.LastDeactivatedAtUtc)
+            || WasIssuedBeforeDeactivation(oldToken.CreatedAtUtc, membership.Organization.LastDeactivatedAtUtc))
+        {
+            await RevokeFamilyAsync(oldToken.FamilyId, now, cancellationToken);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Problem("Refresh session predates an identity deactivation.", statusCode: 401, title: "Authentication failed");
+        }
+
         var replacementRaw = CryptoHelper.RandomToken();
         var replacement = new RefreshToken(Guid.NewGuid(), oldToken.UserId, oldToken.OrganizationId, CryptoHelper.Sha256Hex(replacementRaw),
-            now.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365)), null, oldToken.AbsoluteExpiresAtUtc, oldToken.FamilyId);
+            now.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365)),
+            null, oldToken.AbsoluteExpiresAtUtc, oldToken.FamilyId, now);
         replacement.RecordUse(now);
         db.RefreshTokens.Add(replacement);
         oldToken.Revoke(now, replacement.Id);
         oldToken.RecordUse(now);
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
-        var access = tokens.CreateAccessToken(oldToken.UserId, membership.OrganizationId);
+        var access = tokens.CreateAccessToken(oldToken.UserId, membership.OrganizationId, now);
         SetRefreshCookie(replacementRaw);
         return Ok(new AuthResponse(oldToken.UserId, membership.OrganizationId, access.Token, access.ExpiresAtUtc));
     }
@@ -260,14 +272,25 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
         return Ok(new CurrentUserResponse(user.Id, user.Email, user.DisplayName));
     }
 
-    private async Task<IActionResult> IssueSessionAsync(User user, Organization organization, CancellationToken cancellationToken)
+    private async Task<IActionResult> IssueSessionAsync(
+        User user,
+        Organization organization,
+        DateTimeOffset issuedAtUtc,
+        CancellationToken cancellationToken)
     {
         var raw = CryptoHelper.RandomToken();
         var lifetime = Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365);
-        var refresh = new RefreshToken(Guid.NewGuid(), user.Id, organization.Id, CryptoHelper.Sha256Hex(raw), DateTimeOffset.UtcNow.AddDays(lifetime), null);
+        var refresh = new RefreshToken(
+            Guid.NewGuid(),
+            user.Id,
+            organization.Id,
+            CryptoHelper.Sha256Hex(raw),
+            issuedAtUtc.AddDays(lifetime),
+            null,
+            createdAtUtc: issuedAtUtc);
         db.RefreshTokens.Add(refresh);
         await db.SaveChangesAsync(cancellationToken);
-        var access = tokens.CreateAccessToken(user.Id, organization.Id);
+        var access = tokens.CreateAccessToken(user.Id, organization.Id, issuedAtUtc);
         SetRefreshCookie(raw);
         return Ok(new AuthResponse(user.Id, organization.Id, access.Token, access.ExpiresAtUtc));
     }
@@ -280,6 +303,9 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
         foreach (var token in activeTokens)
             token.Revoke(now);
     }
+
+    private static bool WasIssuedBeforeDeactivation(DateTimeOffset issuedAtUtc, DateTimeOffset? lastDeactivatedAtUtc)
+        => lastDeactivatedAtUtc.HasValue && issuedAtUtc <= lastDeactivatedAtUtc.Value;
 
     private void SetRefreshCookie(string raw)
     {

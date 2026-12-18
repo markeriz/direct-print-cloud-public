@@ -6,6 +6,7 @@ public sealed class Organization
     public string Name { get; private set; } = string.Empty;
     public string Slug { get; private set; } = string.Empty;
     public bool IsActive { get; private set; } = true;
+    public DateTimeOffset? LastDeactivatedAtUtc { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAtUtc { get; private set; } = DateTimeOffset.UtcNow;
 
@@ -27,6 +28,8 @@ public sealed class Organization
 
     public void SetActive(bool active)
     {
+        if (IsActive && !active)
+            LastDeactivatedAtUtc = DateTimeOffset.UtcNow;
         IsActive = active;
         UpdatedAtUtc = DateTimeOffset.UtcNow;
     }

@@ -34,10 +34,15 @@ organization, and membership are still active. If `X-Organization-Id` selects a
 different organization, that organization must also have an active membership
 for the user and remain active; malformed organization headers fail closed.
 Validation database errors do not grant access. Deactivating an applicable
-account, membership, or organization rejects subsequent requests; an in-flight
-request that passed this check may finish. Agent polling credentials are also
-rejected while their owning organization is inactive, and existing enrollment
-codes cannot be redeemed after organization deactivation.
+account, membership, or organization rejects subsequent requests, and tokens
+issued before deactivation remain invalid after reactivation; the user must log
+in again. An in-flight request that passed the check before deactivation may
+finish. Agent polling credentials are also rejected while their owning
+organization is inactive, and existing enrollment codes cannot be redeemed
+after organization deactivation.
 The organization-binding migration
 intentionally invalidates legacy refresh credentials because those sessions
-were not bound to an organization.
+were not bound to an organization. The deactivation-cutoff migration also
+invalidates existing refresh credentials so sessions issued before cutoff
+tracking cannot be revived after a later reactivation; all users must sign in
+again after that migration.

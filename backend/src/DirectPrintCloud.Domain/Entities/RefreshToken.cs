@@ -18,13 +18,23 @@ public sealed class RefreshToken
 
     private RefreshToken() { }
 
-    public RefreshToken(Guid id, Guid userId, Guid organizationId, string tokenHash, DateTimeOffset expiresAtUtc, string? createdByIpHash, DateTimeOffset? absoluteExpiresAtUtc = null, Guid? familyId = null)
+    public RefreshToken(
+        Guid id,
+        Guid userId,
+        Guid organizationId,
+        string tokenHash,
+        DateTimeOffset expiresAtUtc,
+        string? createdByIpHash,
+        DateTimeOffset? absoluteExpiresAtUtc = null,
+        Guid? familyId = null,
+        DateTimeOffset? createdAtUtc = null)
     {
         Id = id;
         UserId = userId;
         OrganizationId = organizationId;
         FamilyId = familyId ?? Guid.NewGuid();
         TokenHash = tokenHash;
+        CreatedAtUtc = createdAtUtc ?? DateTimeOffset.UtcNow;
         ExpiresAtUtc = expiresAtUtc;
         AbsoluteExpiresAtUtc = absoluteExpiresAtUtc ?? expiresAtUtc;
         LastUsedAtUtc = DateTimeOffset.UtcNow;

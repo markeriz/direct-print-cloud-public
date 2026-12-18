@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Security.Claims;
 using System.Text;
@@ -86,8 +87,11 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                 var userValue = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier)
                     ?? context.Principal?.FindFirstValue("sub");
                 var organizationValue = context.Principal?.FindFirstValue("organization_id");
+                var issuedAtValue = context.Principal?.FindFirstValue("session_issued_at_utc_ticks");
                 if (!Guid.TryParse(userValue, out var userId)
-                    || !Guid.TryParse(organizationValue, out var tokenOrganizationId))
+                    || !Guid.TryParse(organizationValue, out var tokenOrganizationId)
+                    || !long.TryParse(issuedAtValue, NumberStyles.None, CultureInfo.InvariantCulture, out var issuedAtUtcTicks)
+                    || issuedAtUtcTicks < DateTime.UnixEpoch.Ticks)
                 {
                     context.Fail("The access token is not bound to an active organization membership.");
                     return;
@@ -106,18 +110,29 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
                     ? new[] { tokenOrganizationId }
                     : new[] { tokenOrganizationId, organizationId };
                 var db = context.HttpContext.RequestServices.GetRequiredService<DirectPrintCloudDbContext>();
-                var activeOrganizationIds = await db.OrganizationMemberships
+                var activeMemberships = await db.OrganizationMemberships
                     .Where(
                         x => x.UserId == userId
                             && requiredOrganizationIds.Contains(x.OrganizationId)
                             && x.IsActive
                             && x.User.IsActive
                             && x.Organization.IsActive)
-                    .Select(x => x.OrganizationId)
-                    .Distinct()
+                    .Select(x => new
+                    {
+                        x.OrganizationId,
+                        x.LastDeactivatedAtUtc,
+                        UserLastDeactivatedAtUtc = x.User.LastDeactivatedAtUtc,
+                        OrganizationLastDeactivatedAtUtc = x.Organization.LastDeactivatedAtUtc
+                    })
                     .ToListAsync(
                         context.HttpContext.RequestAborted);
-                if (requiredOrganizationIds.Any(requiredOrganizationId => !activeOrganizationIds.Contains(requiredOrganizationId)))
+                var validOrganizationIds = activeMemberships
+                    .Where(x => !WasDeactivatedAfterIssue(issuedAtUtcTicks, x.LastDeactivatedAtUtc)
+                        && !WasDeactivatedAfterIssue(issuedAtUtcTicks, x.UserLastDeactivatedAtUtc)
+                        && !WasDeactivatedAfterIssue(issuedAtUtcTicks, x.OrganizationLastDeactivatedAtUtc))
+                    .Select(x => x.OrganizationId)
+                    .ToHashSet();
+                if (requiredOrganizationIds.Any(requiredOrganizationId => !validOrganizationIds.Contains(requiredOrganizationId)))
                     context.Fail("The access token is not bound to an active organization membership.");
             }
         };
@@ -170,5 +185,9 @@ app.MapControllers();
 app.MapHealthEndpoints();
 
 app.Run();
+
+static bool WasDeactivatedAfterIssue(long issuedAtUtcTicks, DateTimeOffset? lastDeactivatedAtUtc)
+    => lastDeactivatedAtUtc.HasValue
+        && issuedAtUtcTicks <= lastDeactivatedAtUtc.Value.UtcDateTime.Ticks;
 
 public partial class Program;

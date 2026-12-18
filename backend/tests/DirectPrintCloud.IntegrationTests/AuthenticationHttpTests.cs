@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using DirectPrintCloud.Infrastructure.Persistence;
@@ -432,6 +433,85 @@ public sealed class AuthenticationHttpTests
         Assert.AreEqual(HttpStatusCode.Forbidden,
             (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
         await AssertTokenRevokedAsync(session.RefreshCookie);
+    }
+
+    [TestMethod]
+    public async Task ExistingAccessAndRefreshTokens_RemainInvalidAfterUserReactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var user = await db.Users.SingleAsync(x => x.NormalizedEmail == session.Email.ToUpperInvariant());
+            user.SetActive(false);
+            await db.SaveChangesAsync();
+            user.SetActive(true);
+            await db.SaveChangesAsync();
+        }
+
+        using (var response = await SendBearerRequestAsync(factory, HttpMethod.Get, "/api/v1/auth/me", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+
+        var renewedSession = await LoginSessionAsync(factory, session);
+        using var renewedResponse = await SendBearerRequestAsync(
+            factory, HttpMethod.Get, "/api/v1/auth/me", renewedSession.AccessToken);
+        Assert.AreEqual(HttpStatusCode.OK, renewedResponse.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task ExistingAccessAndRefreshTokens_RemainInvalidAfterMembershipReactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var membership = await db.OrganizationMemberships.SingleAsync(
+                x => x.OrganizationId == session.OrganizationId);
+            membership.SetActive(false);
+            await db.SaveChangesAsync();
+            membership.SetActive(true);
+            await db.SaveChangesAsync();
+        }
+
+        using (var response = await SendBearerRequestAsync(factory, HttpMethod.Get, "/api/v1/auth/me", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+
+        var renewedSession = await LoginSessionAsync(factory, session);
+        using var renewedResponse = await SendBearerRequestAsync(
+            factory, HttpMethod.Get, "/api/v1/auth/me", renewedSession.AccessToken);
+        Assert.AreEqual(HttpStatusCode.OK, renewedResponse.StatusCode);
+    }
+
+    [TestMethod]
+    public async Task ExistingAccessAndRefreshTokens_RemainInvalidAfterOrganizationReactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = await db.Organizations.SingleAsync(x => x.Id == session.OrganizationId);
+            organization.SetActive(false);
+            await db.SaveChangesAsync();
+            organization.SetActive(true);
+            await db.SaveChangesAsync();
+        }
+
+        using (var response = await SendBearerRequestAsync(factory, HttpMethod.Get, "/api/v1/auth/me", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+        Assert.AreEqual(HttpStatusCode.Unauthorized,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+
+        var renewedSession = await LoginSessionAsync(factory, session);
+        using var renewedResponse = await SendBearerRequestAsync(
+            factory, HttpMethod.Get, "/api/v1/auth/me", renewedSession.AccessToken);
+        Assert.AreEqual(HttpStatusCode.OK, renewedResponse.StatusCode);
     }
 
     [TestMethod]
@@ -916,6 +996,9 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
         {
             new(ClaimTypes.NameIdentifier, userId.ToString())
         };
+        claims.Add(new Claim(
+            "session_issued_at_utc_ticks",
+            DateTimeOffset.UtcNow.UtcDateTime.Ticks.ToString(CultureInfo.InvariantCulture)));
         if (organizationId is not null)
             claims.Add(new Claim("organization_id", organizationId));
 
