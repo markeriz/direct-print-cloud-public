@@ -88,45 +88,98 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
 
     [AllowAnonymous]
     [HttpPost("refresh")]
-    public async Task<IActionResult> Refresh([FromBody] RefreshRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Refresh(CancellationToken cancellationToken)
     {
-        if (Request.Cookies.ContainsKey("refresh_token") && !await antiforgery.IsRequestValidAsync(HttpContext))
+        if (!await antiforgery.IsRequestValidAsync(HttpContext))
             return Problem("CSRF validation failed.", statusCode: 400, title: "Bad request");
-        var hash = CryptoHelper.Sha256Hex(request.RefreshToken);
-        var oldToken = await db.RefreshTokens.Include(x => x.User).SingleOrDefaultAsync(x => x.TokenHash == hash, cancellationToken);
+
+        var raw = Request.Cookies["refresh_token"];
+        if (string.IsNullOrWhiteSpace(raw))
+            return Problem("Refresh session is missing.", statusCode: 401, title: "Authentication failed");
+
+        var hash = CryptoHelper.Sha256Hex(raw);
         var now = DateTimeOffset.UtcNow;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var oldToken = await db.RefreshTokens
+            .FromSqlInterpolated($"SELECT * FROM refresh_tokens WHERE \"TokenHash\" = {hash} FOR UPDATE")
+            .Include(x => x.User)
+            .SingleOrDefaultAsync(cancellationToken);
+
         if (oldToken is null)
-            return Problem("Refresh token is invalid.", statusCode: 401, title: "Authentication failed");
-        if (!oldToken.IsActive(now))
         {
-            foreach (var token in await db.RefreshTokens.Where(x => x.UserId == oldToken.UserId && x.RevokedAtUtc == null).ToListAsync(cancellationToken))
-                token.Revoke(now);
-            await db.SaveChangesAsync(cancellationToken);
-            return Problem("Refresh token reuse detected.", statusCode: 401, title: "Authentication failed");
+            await transaction.RollbackAsync(cancellationToken);
+            return Problem("Refresh token is invalid.", statusCode: 401, title: "Authentication failed");
         }
 
-        var membership = await db.OrganizationMemberships.Include(x => x.Organization)
-            .Where(x => x.UserId == oldToken.UserId && x.IsActive && x.Organization.IsActive).FirstOrDefaultAsync(cancellationToken);
+        if (oldToken.ExpiresAtUtc <= now)
+        {
+            oldToken.Revoke(now);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Problem("Refresh token is expired.", statusCode: 401, title: "Authentication failed");
+        }
+
+        if (oldToken.AbsoluteExpiresAtUtc <= now)
+        {
+            oldToken.Revoke(now);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Problem("Refresh session absolute lifetime expired.", statusCode: 401, title: "Authentication failed");
+        }
+
+        var idleMinutes = Math.Clamp(configuration.GetValue("RefreshTokens:IdleTimeoutMinutes", 480), 1, 43200);
+        if (oldToken.LastUsedAtUtc.AddMinutes(idleMinutes) <= now)
+        {
+            oldToken.Revoke(now);
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Problem("Refresh session idle timeout.", statusCode: 401, title: "Authentication failed");
+        }
+
+        if (!oldToken.IsActive(now, TimeSpan.FromMinutes(idleMinutes)))
+        {
+            if (oldToken.RevokedAtUtc is not null && oldToken.ReplacedByTokenId is not null)
+            {
+                foreach (var token in await db.RefreshTokens.Where(x => x.UserId == oldToken.UserId && x.RevokedAtUtc == null).ToListAsync(cancellationToken))
+                    token.Revoke(now);
+            }
+            await db.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            return Problem(oldToken.ReplacedByTokenId is not null
+                ? "Refresh token reuse detected."
+                : "Refresh token is revoked.",
+                statusCode: 401, title: "Authentication failed");
+        }
+
+        var membership = await db.OrganizationMemberships
+            .Include(x => x.Organization)
+            .SingleOrDefaultAsync(x => x.UserId == oldToken.UserId
+                && x.OrganizationId == oldToken.OrganizationId
+                && x.IsActive
+                && x.Organization.IsActive, cancellationToken);
         if (membership is null) return Problem("No active organization membership.", statusCode: 403, title: "Forbidden");
 
         var replacementRaw = CryptoHelper.RandomToken();
-        var replacement = new RefreshToken(Guid.NewGuid(), oldToken.UserId, CryptoHelper.Sha256Hex(replacementRaw),
-            now.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365)), null);
+        var replacement = new RefreshToken(Guid.NewGuid(), oldToken.UserId, oldToken.OrganizationId, CryptoHelper.Sha256Hex(replacementRaw),
+            now.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365)), null, oldToken.AbsoluteExpiresAtUtc);
+        replacement.RecordUse(now);
         db.RefreshTokens.Add(replacement);
         oldToken.Revoke(now, replacement.Id);
+        oldToken.RecordUse(now);
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         var access = tokens.CreateAccessToken(oldToken.UserId, membership.OrganizationId);
         SetRefreshCookie(replacementRaw);
-        return Ok(new AuthResponse(oldToken.UserId, access.Token, access.ExpiresAtUtc, replacementRaw));
+        return Ok(new AuthResponse(oldToken.UserId, access.Token, access.ExpiresAtUtc));
     }
 
     [AllowAnonymous]
     [HttpPost("logout")]
-    public async Task<IActionResult> Logout([FromBody] RefreshRequest? request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Logout(CancellationToken cancellationToken)
     {
-        if (Request.Cookies.ContainsKey("refresh_token") && !await antiforgery.IsRequestValidAsync(HttpContext))
+        if (!await antiforgery.IsRequestValidAsync(HttpContext))
             return Problem("CSRF validation failed.", statusCode: 400, title: "Bad request");
-        var raw = request?.RefreshToken ?? Request.Cookies["refresh_token"];
+        var raw = Request.Cookies["refresh_token"];
         if (!string.IsNullOrWhiteSpace(raw))
         {
             var hash = CryptoHelper.Sha256Hex(raw);
@@ -134,7 +187,7 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
             if (token is not null) token.Revoke(DateTimeOffset.UtcNow);
             await db.SaveChangesAsync(cancellationToken);
         }
-        Response.Cookies.Delete("refresh_token");
+        Response.Cookies.Delete("refresh_token", RefreshCookieOptions(delete: true));
         return NoContent();
     }
 
@@ -153,23 +206,29 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
     {
         var raw = CryptoHelper.RandomToken();
         var lifetime = Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365);
-        var refresh = new RefreshToken(Guid.NewGuid(), user.Id, CryptoHelper.Sha256Hex(raw), DateTimeOffset.UtcNow.AddDays(lifetime), null);
+        var refresh = new RefreshToken(Guid.NewGuid(), user.Id, organization.Id, CryptoHelper.Sha256Hex(raw), DateTimeOffset.UtcNow.AddDays(lifetime), null);
         db.RefreshTokens.Add(refresh);
         await db.SaveChangesAsync(cancellationToken);
         var access = tokens.CreateAccessToken(user.Id, organization.Id);
         SetRefreshCookie(raw);
-        return Ok(new AuthResponse(user.Id, access.Token, access.ExpiresAtUtc, raw));
+        return Ok(new AuthResponse(user.Id, access.Token, access.ExpiresAtUtc));
     }
 
     private void SetRefreshCookie(string raw)
     {
-        Response.Cookies.Append("refresh_token", raw, new CookieOptions
+        Response.Cookies.Append("refresh_token", raw, RefreshCookieOptions());
+    }
+
+    private CookieOptions RefreshCookieOptions(bool delete = false)
+    {
+        return new CookieOptions
         {
             HttpOnly = true,
             Secure = Request.IsHttps,
             SameSite = SameSiteMode.Strict,
-            Expires = DateTimeOffset.UtcNow.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365))
-        });
+            Path = "/api/v1/auth",
+            Expires = delete ? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365))
+        };
     }
 
     private static bool TryValidate(RegisterRequest request, out Dictionary<string, string[]> error)
