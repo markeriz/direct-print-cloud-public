@@ -1,4 +1,5 @@
 using System.Net;
+using System.Security.Claims;
 using System.Text;
 using DirectPrintCloud.Infrastructure.Persistence;
 using DirectPrintCloud.Api.Security;
@@ -77,6 +78,32 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(1),
             ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
+        };
+        options.Events = new JwtBearerEvents
+        {
+            OnTokenValidated = async context =>
+            {
+                var userValue = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier)
+                    ?? context.Principal?.FindFirstValue("sub");
+                var organizationValue = context.Principal?.FindFirstValue("organization_id");
+                if (!Guid.TryParse(userValue, out var userId)
+                    || !Guid.TryParse(organizationValue, out var organizationId))
+                {
+                    context.Fail("The access token is not bound to an active organization membership.");
+                    return;
+                }
+
+                var db = context.HttpContext.RequestServices.GetRequiredService<DirectPrintCloudDbContext>();
+                var hasActiveMembership = await db.OrganizationMemberships.AnyAsync(
+                    x => x.UserId == userId
+                        && x.OrganizationId == organizationId
+                        && x.IsActive
+                        && x.User.IsActive
+                        && x.Organization.IsActive,
+                    context.HttpContext.RequestAborted);
+                if (!hasActiveMembership)
+                    context.Fail("The access token is not bound to an active organization membership.");
+            }
         };
     });
 

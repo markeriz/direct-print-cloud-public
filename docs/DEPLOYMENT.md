@@ -29,6 +29,9 @@ login, refresh, and logout. The administration UI obtains that token from
 are revoked server-side on logout. Reuse of a rotated refresh credential
 revokes that token family without revoking other sessions for the same user;
 refresh and logout operations within a family are serialized in PostgreSQL.
+Every authenticated API request also checks that the token's user, organization,
+and membership are still active. Deactivating any of them immediately rejects
+existing access tokens; an in-flight request that passed this check may finish.
 The organization-binding migration
 intentionally invalidates legacy refresh credentials because those sessions
 were not bound to an organization.

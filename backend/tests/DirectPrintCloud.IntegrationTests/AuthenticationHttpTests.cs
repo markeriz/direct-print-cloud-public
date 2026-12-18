@@ -354,6 +354,56 @@ public sealed class AuthenticationHttpTests
     }
 
     [TestMethod]
+    public async Task ExistingAccessToken_IsRejectedAfterUserDeactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var user = await db.Users.SingleAsync(x => x.NormalizedEmail == session.Email.ToUpperInvariant());
+            user.SetActive(false);
+            await db.SaveChangesAsync();
+        }
+
+        await AssertProtectedEndpointsUnauthorizedAsync(factory, session.AccessToken);
+        using (var response = await SendBearerRequestAsync(
+            factory, HttpMethod.Post, "/api/v1/agents/enrollment-codes", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        await using (var db = await OpenDbAsync())
+            Assert.IsFalse(await db.EnrollmentCodes.AnyAsync(x => x.OrganizationId == session.OrganizationId));
+
+        Assert.AreEqual(HttpStatusCode.Unauthorized,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+    }
+
+    [TestMethod]
+    public async Task ExistingAccessToken_IsRejectedAfterOrganizationDeactivation()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = await db.Organizations.SingleAsync(x => x.Id == session.OrganizationId);
+            organization.SetActive(false);
+            await db.SaveChangesAsync();
+        }
+
+        await AssertProtectedEndpointsUnauthorizedAsync(factory, session.AccessToken);
+        using (var response = await SendBearerRequestAsync(
+            factory, HttpMethod.Post, "/api/v1/agents/enrollment-codes", session.AccessToken))
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode);
+
+        await using (var db = await OpenDbAsync())
+            Assert.IsFalse(await db.EnrollmentCodes.AnyAsync(x => x.OrganizationId == session.OrganizationId));
+
+        Assert.AreEqual(HttpStatusCode.Forbidden,
+            (await SendRefreshAsync(factory, session, session.Csrf.RequestToken)).StatusCode);
+        await AssertTokenRevokedAsync(session.RefreshCookie);
+    }
+
+    [TestMethod]
     public async Task LegacySchemaUpgrade_InvalidatesPreOrganizationRefreshCredentials()
     {
         var schema = "stage6b_upgrade_" + Guid.NewGuid().ToString("N");
@@ -724,6 +774,37 @@ VALUES ({Guid.NewGuid()}, {userId}, {tokenHash}, {now}, {now.AddDays(1)})
         var request = new HttpRequestMessage(HttpMethod.Get, "/api/v1/organizations/current");
         request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
         request.Headers.TryAddWithoutValidation("X-Organization-Id", organizationId.ToString());
+        return await client.SendAsync(request);
+    }
+
+    private static async Task AssertProtectedEndpointsUnauthorizedAsync(
+        WebApplicationFactory<Program> factory, string accessToken)
+    {
+        foreach (var path in new[]
+        {
+            "/api/v1/auth/me",
+            "/api/v1/organizations/current",
+            "/api/v1/printers",
+            "/api/v1/agents",
+            "/api/v1/documents",
+            "/api/v1/print-jobs"
+        })
+        {
+            using var response = await SendBearerRequestAsync(factory, HttpMethod.Get, path, accessToken);
+            Assert.AreEqual(HttpStatusCode.Unauthorized, response.StatusCode, path);
+        }
+    }
+
+    private static async Task<HttpResponseMessage> SendBearerRequestAsync(
+        WebApplicationFactory<Program> factory, HttpMethod method, string path, string accessToken)
+    {
+        var client = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            HandleCookies = false,
+            BaseAddress = new Uri("https://localhost")
+        });
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {accessToken}");
         return await client.SendAsync(request);
     }
 
