@@ -10,12 +10,13 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Antiforgery;
+using Microsoft.AspNetCore.Hosting;
 
 namespace DirectPrintCloud.Api.Controllers;
 
 [ApiController]
 [Route("api/v1/auth")]
-public sealed class AuthController(DirectPrintCloudDbContext db, TokenService tokens, IConfiguration configuration, IAntiforgery antiforgery) : ControllerBase
+public sealed class AuthController(DirectPrintCloudDbContext db, TokenService tokens, IConfiguration configuration, IAntiforgery antiforgery, IWebHostEnvironment environment) : ControllerBase
 {
     [AllowAnonymous]
     [EnableRateLimiting("auth")]
@@ -224,7 +225,7 @@ public sealed class AuthController(DirectPrintCloudDbContext db, TokenService to
         return new CookieOptions
         {
             HttpOnly = true,
-            Secure = Request.IsHttps,
+            Secure = Request.IsHttps || !environment.IsDevelopment(),
             SameSite = SameSiteMode.Strict,
             Path = "/api/v1/auth",
             Expires = delete ? DateTimeOffset.UnixEpoch : DateTimeOffset.UtcNow.AddDays(Math.Clamp(configuration.GetValue("RefreshTokens:LifetimeDays", 30), 1, 365))

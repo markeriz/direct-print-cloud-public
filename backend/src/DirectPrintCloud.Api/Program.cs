@@ -1,8 +1,10 @@
+using System.Net;
 using System.Text;
 using DirectPrintCloud.Infrastructure.Persistence;
 using DirectPrintCloud.Api.Security;
 using DirectPrintCloud.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -15,7 +17,29 @@ builder.Services.AddHostedService<RetentionBackgroundService>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOpenApi();
 builder.Services.AddProblemDetails();
-builder.Services.AddAntiforgery();
+builder.Services.AddAntiforgery(options =>
+{
+    options.Cookie.SecurePolicy = builder.Environment.IsDevelopment()
+        ? CookieSecurePolicy.SameAsRequest
+        : CookieSecurePolicy.Always;
+});
+
+var forwardedHeadersKnownProxies = builder.Configuration.GetSection("ForwardedHeaders:KnownProxies").Get<string[]>() ?? [];
+var knownProxies = new List<IPAddress>(forwardedHeadersKnownProxies.Length);
+foreach (var proxyAddress in forwardedHeadersKnownProxies)
+{
+    if (!IPAddress.TryParse(proxyAddress, out var address))
+        throw new InvalidOperationException("ForwardedHeaders:KnownProxies must contain IP address literals.");
+    knownProxies.Add(address);
+}
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = 1;
+    foreach (var knownProxy in knownProxies)
+        options.KnownProxies.Add(knownProxy);
+});
 
 var connectionString = builder.Configuration.GetConnectionString("DirectPrintCloud");
 if (string.IsNullOrWhiteSpace(connectionString) && builder.Environment.IsProduction())
@@ -84,6 +108,7 @@ builder.Services.AddHealthChecks();
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 app.UseHttpsRedirection();

@@ -179,20 +179,55 @@ public sealed class AuthenticationHttpTests
         StringAssert.Contains(session.RefreshSetCookie.ToLowerInvariant(), "samesite=strict");
     }
 
-    private static async Task<SessionState> CreateSessionAsync(WebApplicationFactory<Program> factory)
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task NonDevelopmentCookies_AreSecureForHttpRequests()
+    {
+        const string connectionStringVariable = "ConnectionStrings__DirectPrintCloud";
+        const string signingKeyVariable = "Jwt__SigningKey";
+        const string forwardedProxyVariable = "ForwardedHeaders__KnownProxies__0";
+        var previousConnectionString = Environment.GetEnvironmentVariable(connectionStringVariable);
+        var previousSigningKey = Environment.GetEnvironmentVariable(signingKeyVariable);
+        var previousForwardedProxy = Environment.GetEnvironmentVariable(forwardedProxyVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(connectionStringVariable, ConnectionString());
+            Environment.SetEnvironmentVariable(signingKeyVariable, "stage6b-http-test-signing-key-32bytes-minimum");
+            Environment.SetEnvironmentVariable(forwardedProxyVariable, "127.0.0.1");
+
+            await using var factory = new AuthenticationFactory(ConnectionString(), "Production");
+            var session = await CreateSessionAsync(factory, useHttps: false, forwardedHttps: true);
+
+            StringAssert.Contains(session.RefreshSetCookie.ToLowerInvariant(), "secure");
+            StringAssert.Contains(session.Csrf.SetCookie.ToLowerInvariant(), "secure");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(connectionStringVariable, previousConnectionString);
+            Environment.SetEnvironmentVariable(signingKeyVariable, previousSigningKey);
+            Environment.SetEnvironmentVariable(forwardedProxyVariable, previousForwardedProxy);
+        }
+    }
+
+    private static async Task<SessionState> CreateSessionAsync(
+        WebApplicationFactory<Program> factory, bool useHttps = true, bool forwardedHttps = false)
     {
         var client = factory.CreateClient(new WebApplicationFactoryClientOptions
         {
             HandleCookies = false,
-            BaseAddress = new Uri("https://localhost")
+            BaseAddress = new Uri(useHttps ? "https://localhost" : "http://localhost")
         });
+        if (forwardedHttps)
+            client.DefaultRequestHeaders.TryAddWithoutValidation("X-Forwarded-Proto", "https");
         var csrfResponse = await client.GetAsync("/api/v1/auth/csrf");
         csrfResponse.EnsureSuccessStatusCode();
         var json = await csrfResponse.Content.ReadFromJsonAsync<JsonElement>();
         var csrf = new CsrfInfo(
             json.GetProperty("headerName").GetString()!,
             json.GetProperty("requestToken").GetString()!,
-            ExtractCookiePair(csrfResponse, ".AspNetCore.Antiforgery"));
+            ExtractCookiePair(csrfResponse, ".AspNetCore.Antiforgery"),
+            csrfResponse.Headers.GetValues("Set-Cookie")
+                .Single(x => x.Contains(".AspNetCore.Antiforgery", StringComparison.OrdinalIgnoreCase)));
 
         var unique = Guid.NewGuid().ToString("N");
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/register")
@@ -291,22 +326,25 @@ public sealed class AuthenticationHttpTests
     }
 
     private sealed record SessionState(string RefreshCookie, string RefreshSetCookie, CsrfInfo Csrf, string AccessToken, Guid OrganizationId);
-    private sealed record CsrfInfo(string HeaderName, string RequestToken, string Cookie);
+    private sealed record CsrfInfo(string HeaderName, string RequestToken, string Cookie, string SetCookie);
 
     private sealed class AuthenticationFactory : WebApplicationFactory<Program>
     {
         private readonly string connectionString;
+        private readonly string environmentName;
 
-        public AuthenticationFactory(string connectionString)
+        public AuthenticationFactory(string connectionString, string environmentName = "Development")
         {
             this.connectionString = connectionString;
+            this.environmentName = environmentName;
         }
 
         protected override void ConfigureWebHost(IWebHostBuilder builder)
         {
-            builder.UseEnvironment("Development");
+            builder.UseEnvironment(environmentName);
             builder.ConfigureAppConfiguration((_, configuration) =>
             {
+                configuration.Sources.Clear();
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
                     ["ConnectionStrings:DirectPrintCloud"] = connectionString,
