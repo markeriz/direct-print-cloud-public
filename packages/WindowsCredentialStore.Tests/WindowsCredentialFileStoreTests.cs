@@ -410,11 +410,14 @@ public sealed class WindowsCredentialFileStoreTests
                 "after-process-crash");
             await recovery.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
             Assert.AreEqual(0, recovery.ExitCode);
-            await using var verify = await CreateStore(root).OpenSessionAsync();
-            var value = await verify.ReadAsync("credential.bin");
-            Assert.IsNotNull(value);
-            Assert.AreEqual("after-process-crash", Encoding.UTF8.GetString(value));
-            CryptographicOperations.ZeroMemory(value);
+            await using (var verify = await CreateStore(root).OpenSessionAsync())
+            {
+                var value = await verify.ReadAsync("credential.bin");
+                Assert.IsNotNull(value);
+                Assert.AreEqual("after-process-crash", Encoding.UTF8.GetString(value));
+                CryptographicOperations.ZeroMemory(value);
+            }
+
             Assert.IsTrue(File.Exists(lockPath));
 
             for (var restart = 0; restart < 3; restart++)
