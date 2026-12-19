@@ -4,40 +4,46 @@
 
 **BLOCKED — REQUIRED DATABASE OR WINDOWS VALIDATION UNAVAILABLE**
 
-## Implemented
+Database acceptance is complete. Windows DPAPI/ACL acceptance remains blocked because the two-run Stage 7.3.1 hosted Windows budget is exhausted and the latest run did not reach LocalService acceptance.
+
+## Implemented and reviewed
 
 - Added Backend-generated `AttemptId` binding to claims, leases, events, and completion reports; added the v2 event identity and schema migration.
 - Added heartbeat DTOs, persisted Agent version/last-seen tracking, configurable interval/offline defaults, and server-derived response status.
 - Added typed printer-discovery capabilities with authenticated organization/Agent ownership, idempotent upsert, removal, and reappearance behavior.
 - Documented endpoint routes, auth, headers, DTOs, errors, idempotency, compatibility, heartbeat defaults, and printer ownership.
 - Standardized Agent polling error responses as Problem Details and changed Agent rate limiting to a fixed window per client IP, trusting forwarded addresses only from configured proxies.
-- Added the generic `DirectPrintCloud.WindowsCredentialStore` `1.0.0` package, public setup/Agent references in the local audit workspace, and a private Agent adapter that retains the private lifecycle logic.
-- Added cross-process package tests and a hosted Windows LocalService acceptance workflow. The package source branch contains only the generic persistence library, its tests, and its workflow; no private lifecycle source or public application changes were pushed.
+- Hardened document path containment using platform-aware relative paths and guaranteed stream disposal on cancellation and verification failures.
+- Added PostgreSQL migration upgrade/rollback/re-upgrade coverage using an isolated temporary database.
+- Corrected the PostgreSQL CI test command to use `--no-restore` after locked restore.
+- Added a package archive normalizer and changed package publishing from automatic branch-push publication to a separate manual workflow dispatch. These package changes are local and unpushed.
 
 ## Validation evidence and blockers
 
-- Backend API, unit-test, and integration-test Release builds: passed, 0 warnings/errors. Contract runtime and authorization tests were not executed.
-- Package and service-probe Release builds, private Agent solution build, and public setup/Agent builds: passed, 0 warnings/errors using the local package feed.
-- Package and Agent targeted formatting checks: passed.
-- Local MSTest execution: blocked before discovery by Windows Application Control (`0x800711C7`).
+- Backend API, unit-test, and integration-test Release builds: passed, 0 warnings/errors. Focused formatting checks passed.
+- Hosted Backend CI run `50546508513`, commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`, runner `ubuntu-26.04`, PostgreSQL service `postgres:18-alpine`: all four jobs passed.
+- Backend unit tests: `35/35` passed. TRX artifact `backend-unit-test-results`, ID `17333312323`.
+- PostgreSQL integration and HTTP tests: `55/55` passed, 0 failed, 0 not executed. The Stage 7.3.1 isolated migration upgrade/rollback/re-upgrade test passed. TRX artifact `backend-postgresql-integration-test-results`, ID `17333391338`.
+- Admin Web and Configuration jobs passed. Workflow URL: https://github.com/markeriz/direct-print-cloud-public/actions/runs/50546508513
+- Local package and Backend MSTest runtime execution remains blocked before discovery by Windows Application Control (`0x800711C7`).
 - Hosted Windows runs `50543819612` and `50544157438`: both failed. Run 1 had 0/15 package tests pass because test fixtures used an insecure existing parent. Run 2 had 14/15 pass; the remaining process-restart test held its own read session lock while launching a writer. The test fix is local commit `263f7a6`, not hosted-validated.
-- The hosted LocalService DPAPI/ACL step was skipped in both runs. The package publication job was skipped; no package checksum or provenance artifact exists.
-- Backend PostgreSQL migration, integration, and HTTP acceptance were not run. Local PostgreSQL and Docker daemon were unavailable; the public application changes could not be uploaded for hosted execution within the authorized publication boundary.
-- The two-run hosted validation budget has been exhausted. No claim is made that runtime tests, native service acceptance, or PostgreSQL acceptance passed.
+- The hosted LocalService DPAPI/ACL step was skipped in both runs. The package publication job was skipped; no hosted package provenance artifact or registry checksum exists.
+- The two-run hosted Windows validation budget has been exhausted. No claim is made that native Windows service, DPAPI, or ACL acceptance passed.
 
 ## Migration review
 
-Migration `20261219010000_Stage731AgentContracts.cs` adds nullable active attempt/event attempt IDs, AgentVersion, printer discovery default/paper-size/color/duplex fields, and indexes for active attempt uniqueness and event lookup. Its down migration removes those additions. Build-time compilation passed; migration application, schema inspection, concurrency, and rollback against PostgreSQL were not executed.
+Migration `20261219010000_Stage731AgentContracts.cs` adds nullable active attempt/event attempt IDs, AgentVersion, printer discovery default/paper-size/color/duplex fields, and indexes for active attempt uniqueness and event lookup. Its down migration removes those additions. The isolated PostgreSQL integration test verified migration history and the `ActiveAttemptId` column through upgrade, rollback, and re-upgrade; it passed in run `50546508513`.
 
 ## Git, package, and publication state
 
-- Public contract workspace: branch `stage7.2-agent-enrollment-authentication`, baseline HEAD `9d5f5d0541cf03e0fe5c7d311294b6fba6e85e3a`; Stage changes and required reports remain local and uncommitted.
-- Public package workspace: branch `agent-credentials-package-v1`; remote commit `9741dc58e100b53047a8f1d55ad8ab3a4238cf98` was tested in the failed second run. Local-only test correction is commit `263f7a6`. Package `1.0.0` was not published.
-- Private Agent workspace: branch `stage7.2.3q-windows-ci-acceptance`, baseline HEAD `30ecc09dabc55cf5dcfbbf0cba4e481e09fd0042`; package adapter, references, NuGet source, workflow credentials, and lockfile updates remain local and uncommitted. Lockfile package hashes came from a locally packed artifact and must be replaced with the exact registry artifact hash before enabling locked restore against the published package.
-- No private Agent source was pushed publicly. Public `main` and private remote branches were not merged. No release, installer, or deployment was created.
+- Backend workspace: branch `stage7.2-agent-enrollment-authentication`, implementation commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`, pushed to that feature branch for CI only. No PR was created or merged; public `main` is unchanged. The only remaining workspace change is untracked local `agent/` setup/workflow source, intentionally excluded from the push.
+- Package workspace: remote branch remains at `9741dc58e100b53047a8f1d55ad8ab3a4238cf98`. Local commits are test correction `263f7a6afa6f3ae7ff3780eeafad3061f2e39b0e` and publication/provenance hardening `fba24dd7e61766d82a5bab15dee7d8f7b03f75f5`. Two normalized local package builds matched SHA-256 `6912090324CAEB45034B9D88621871E5A084F27AE5F91BC5EFE940D6ED46A030`. This is a candidate hash only, not a registry checksum; package `1.0.0` was not published and consumer lockfiles were not changed to it.
+- The package remote workflow still has automatic branch-push publication until the local workflow fix is separately pushed. No further Windows workflow run or package push was performed without owner approval.
+- The separate private Agent workspace and its existing local package adapter, references, NuGet source, workflow, and lockfile changes were not modified or pushed. Private branch names and commit identifiers are intentionally omitted from this public report.
+- No private Agent lifecycle source was included in the Backend push. No merge, release, installer, deployment, or package publication occurred.
 
 ## Remaining work / next action
 
-Stop for owner review. Authorize the remaining hosted Windows acceptance only after reviewing the local test correction, and authorize a legitimate PostgreSQL integration workflow for the unpushed Backend changes. After successful package publication, update consumer lockfiles from the exact published artifact, rerun private Agent acceptance, and review the Stage 7.3.1 reports. Do not start Stage 7.3.2 until these gates pass.
+Stop for owner review. Owner approval is required before pushing the package-branch fixes and running further Windows acceptance. After Windows DPAPI, ACL, cross-process, and LocalService acceptance passes, authorize package publication separately, then update consumer lockfiles from the exact published artifact and rerun private Agent acceptance. Do not start Stage 7.3.2 before these gates pass.
 
-The controlling project roadmap still records Phase 03 as open and Phase 04 as blocked. Stage 7.3.1 work does not advance either mandatory phase.
+The controlling roadmap files are not present in this Backend workspace, so phase status was not changed or inferred. Stage 7.3.1 work does not authorize advancement to Stage 7.3.2.

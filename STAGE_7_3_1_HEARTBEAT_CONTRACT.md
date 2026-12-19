@@ -19,10 +19,10 @@ Agent-authenticated endpoints use a 60-requests/minute fixed-window limiter part
 
 ## Tests and evidence
 
-Added unit coverage validates defaults, invalid configuration, and status thresholds. Added HTTP integration coverage verifies the authenticated identity and organization, server-generated timestamp/policy, and that another organization is not modified. The test projects compile; runtime tests did not execute because Application Control blocked MSTest assembly loading (`0x800711C7`). No PostgreSQL or hosted workflow result is available.
+Added unit coverage validates defaults, invalid configuration, and status thresholds. Added HTTP integration coverage verifies the authenticated identity and organization, server-generated timestamp/policy, and that another organization is not modified. The hosted Linux CI run passed the Backend unit suite (`35/35`) and PostgreSQL/HTTP integration suite (`55/55`) at commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`.
 
-Final local Release builds still pass with zero warnings and errors. The isolated CI PostgreSQL workflow has not yet been run; runtime authorization and timestamp assertions remain unverified.
+The CI job used a fresh PostgreSQL 18 service container. The workflow run is `50546508513`; artifacts are `backend-unit-test-results` (`17333312323`) and `backend-postgresql-integration-test-results` (`17333391338`).
 
 ## Status
 
-Contract code and documentation are present. HTTP behavior remains unverified at runtime pending an authorized test environment.
+Contract code and documentation are committed in `8cd2077f5bfd678a890875cb4443d9757b9a8727`. HTTP behavior passed in the hosted PostgreSQL/HTTP suite (`55/55`) in workflow `50546508513`; no private Agent or public-main change was made.

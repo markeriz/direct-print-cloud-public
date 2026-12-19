@@ -2,7 +2,7 @@
 
 ## Result
 
-Backend attempt identity is implemented in the public-stage audit workspace. It is not committed, pushed, or deployed. The private acceptance branch remains unchanged.
+Backend attempt identity is committed as `8cd2077f5bfd678a890875cb4443d9757b9a8727` and pushed to the public feature branch for CI only. It is not merged or deployed. The private acceptance branch remains unchanged.
 
 ## Contract
 
@@ -18,19 +18,18 @@ Backend attempt identity is implemented in the public-stage audit workspace. It 
 
 This changes the polling contract. Claims now return an `AgentJobClaimResponse` containing `jobs`; renew requires both `leaseId` and `attemptId`; document download requires `X-Attempt-Id`; event and completion DTOs require `attemptId`. Older requests are rejected rather than assigned an inferred attempt. The rollout behavior and v2 event identity are documented in `docs/AGENT_API_CONTRACT.md`.
 
-Migration `20261219010000_Stage731AgentContracts` adds nullable active/event attempt IDs and a unique filtered index for active attempts. Pre-migration rows receive null attempt IDs. No database was available to verify applying the migration or exercise concurrent claims.
+Migration `20261219010000_Stage731AgentContracts` adds nullable active/event attempt IDs and a unique filtered index for active attempts. Pre-migration rows receive null attempt IDs. The isolated PostgreSQL test verified the migration upgrade, rollback, and re-upgrade; concurrent claims also passed in the hosted integration suite.
 
 ## Tests and evidence
 
-Added/updated unit and PostgreSQL test cases cover claim attempt persistence, attempt changes after safe requeue, stale-attempt rejection, correlation replay, completion replay, and concurrent claims. These tests compiled but did not execute: MSTest assembly loading was blocked by Windows Application Control (`0x800711C7`), and PostgreSQL was unavailable.
+Added/updated unit and PostgreSQL test cases cover claim attempt persistence, attempt changes after safe requeue, stale-attempt rejection, correlation replay, completion replay, and concurrent claims. The hosted PostgreSQL workflow passed all 55 integration tests, including concurrent claims and stale-attempt HTTP checks.
 
-Release builds for the API, unit tests, and integration tests passed with 0 warnings and 0 errors. No hosted run or workflow artifact exists for these uncommitted changes.
+Release builds for the API, unit tests, and integration tests passed with 0 warnings and 0 errors. Workflow `50546508513` ran against commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`; the integration TRX artifact is `17333391338`.
 
-The final review also hardened document path containment to use platform-aware relative paths and added regression cases for trailing root separators, case-variant sibling traversal on case-sensitive filesystems, and stream disposal after cancellation. These compile; hosted Linux test execution is pending.
+The final review also hardened document path containment to use platform-aware relative paths and added regression cases for trailing root separators, case-variant sibling traversal on case-sensitive filesystems, and stream disposal after cancellation. These passed in the hosted Linux unit suite (`35/35`).
 
 ## Baseline
 
 - Public-stage workspace branch: `stage7.2-agent-enrollment-authentication`
-- Public-stage workspace HEAD: `9d5f5d0541cf03e0fe5c7d311294b6fba6e85e3a`
-- Private acceptance branch HEAD, left unchanged: `30ecc09dabc55cf5dcfbbf0cba4e481e09fd0042`
-- Implementation commit: none
+- Public-stage implementation commit: `8cd2077f5bfd678a890875cb4443d9757b9a8727`
+- The separate private acceptance workspace was left unchanged; its private commit reference is intentionally omitted from this public report.

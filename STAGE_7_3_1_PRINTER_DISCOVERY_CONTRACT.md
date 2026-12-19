@@ -20,10 +20,10 @@ Typed discovery fields are persisted in migration `20261219010000_Stage731AgentC
 
 ## Tests and evidence
 
-An HTTP integration test covers authenticated ownership, idempotent update, typed capability persistence, removal, and reappearance, including hostile client-supplied ownership/approval fields. The test compiled but was not executed: MSTest assembly loading was blocked by Application Control (`0x800711C7`), and local PostgreSQL was unavailable.
+An HTTP integration test covers authenticated ownership, idempotent update, typed capability persistence, removal, and reappearance, including hostile client-supplied ownership/approval fields. The PostgreSQL-backed CI integration suite passed (`55/55`) on commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`; workflow `50546508513`, artifact `17333391338`.
 
-The integration test and migration-application test compile in Release. Hosted PostgreSQL execution remains pending, so transaction, unique-key, and cross-organization behavior are not yet runtime-accepted.
+The integration test and migration-application test executed against the isolated PostgreSQL 18 service. Transaction, unique-key, ownership, and cross-organization assertions passed.
 
 ## Status
 
-The contract and DTO are implemented and documented in `docs/AGENT_API_CONTRACT.md`. PostgreSQL transaction/upsert behavior remains unverified at runtime.
+The contract and DTO are implemented and documented in `docs/AGENT_API_CONTRACT.md`. PostgreSQL transaction/upsert behavior passed in run `50546508513` (`55/55` integration tests).

@@ -42,9 +42,9 @@ The test lock-lifetime defect was corrected locally in package commit `263f7a6`;
 
 ## Remaining work and decision
 
-1. The corrected test suite and actual LocalService acceptance have not passed on a hosted runner.
+1. The corrected test suite and actual LocalService acceptance have not passed on a hosted runner. The two permitted Stage 7.3.1 Windows runs were exhausted; another run requires owner approval.
 2. The package `1.0.0` has not been published. Its final registry hash is unavailable, so consumer lockfiles cannot yet be synchronized to the exact published artifact.
 3. The private adapter and public setup/Agent runtime paths have only build evidence; private Windows acceptance was not run.
-4. PostgreSQL migration, integration, and HTTP acceptance remain unexecuted as documented in `STAGE_7_3_1_DATABASE_MIGRATION_REVIEW.md`.
+4. PostgreSQL migration, integration, and HTTP acceptance passed in run `50546508513`; see `STAGE_7_3_1_DATABASE_MIGRATION_REVIEW.md`.
 
 Do not treat the initial ACL gap as accepted and do not start Stage 7.3.2. Further hosted execution requires owner review and authorization because the Stage 7.3.1 two-run limit has been reached.

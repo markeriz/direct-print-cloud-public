@@ -21,13 +21,14 @@ The down migration removes the indexes and added columns. Existing jobs and even
 
 The migration compiles as part of the Release build. The repository has no checked-in EF model snapshot in the migration directory. A new PostgreSQL integration test creates a unique isolated database, migrates it to `20261219000000_Stage71ContractHardening`, upgrades to the current migration, verifies the attempt column and migration history, rolls back to the predecessor, verifies removal, reapplies the current schema, and drops the test database.
 
-That migration test and the existing PostgreSQL/HTTP suite have **not yet executed**. Local PostgreSQL and Docker are unavailable; one isolated hosted PostgreSQL workflow is authorized and pending.
+The migration test and existing PostgreSQL/HTTP suite passed in workflow `50546508513` on commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`, runner `ubuntu-26.04`, using the isolated `postgres:18-alpine` service. Integration results: `55/55` passed, 0 failed, 0 not executed. The test `Stage731Migration_UpgradesAndRollsBackIsolatedDatabase` passed, including upgrade, rollback, re-upgrade, and database cleanup.
 
 ## Environment evidence
 
 - Docker CLI was present (`29.10.1`) but could not connect to `npipe:////./pipe/dockerDesktopLinuxEngine`; the Docker daemon was unavailable.
 - `127.0.0.1:5432` was not accepting connections.
 - No local PostgreSQL service was found.
-- The hosted PostgreSQL workflow has not yet been started; no run ID or database artifact exists.
+- Run URL: https://github.com/markeriz/direct-print-cloud-public/actions/runs/50546508513
+- PostgreSQL TRX artifact: `backend-postgresql-integration-test-results`, artifact ID `17333391338`.
 
-Database migration acceptance remains blocked and must run against PostgreSQL before deployment.
+The migration and HTTP acceptance criteria for this stage passed in the hosted PostgreSQL environment. The separate Windows DPAPI/ACL acceptance gate remains outstanding.

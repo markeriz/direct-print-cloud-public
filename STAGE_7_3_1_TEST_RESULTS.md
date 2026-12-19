@@ -26,7 +26,7 @@ Commands executed for the local package/consumer verification:
 
 **Local package MSTest: Not executed.** Both local attempts were blocked before discovery/execution because Windows Application Control prevented loading the test assembly (`0x800711C7`). No local test method count is claimed as passed.
 
-**Backend unit and PostgreSQL integration/HTTP tests: Not executed.** The previous Stage 7.3.1 attempts failed before test discovery because Application Control blocked test assemblies. Docker CLI was present but its daemon was unavailable, and local PostgreSQL was unavailable. No PostgreSQL-backed result is claimed.
+**Local Backend unit and PostgreSQL integration/HTTP tests: Not executed.** Previous local attempts were blocked before discovery by Application Control; local PostgreSQL and Docker were unavailable. Hosted validation subsequently passed as detailed below.
 
 The package runtime command was `dotnet test packages\WindowsCredentialStore.Tests\WindowsCredentialStore.Tests.csproj --configuration Release --no-build --no-restore`; it was blocked locally before test discovery by Application Control. The previous Backend unit and integration test commands and environment evidence remain recorded in the historical test entries of `TEST_REPORT.md` in the controlled repository.
 
@@ -46,11 +46,11 @@ Workflow URLs:
 - Run 1: https://github.com/markeriz/direct-print-cloud-public/actions/runs/50543819612
 - Run 2: https://github.com/markeriz/direct-print-cloud-public/actions/runs/50544157438
 
-No LocalService native test, successful package-registry publication, package checksum/provenance artifact, private Agent hosted acceptance, or hosted PostgreSQL run exists.
+No LocalService native test, package-registry publication, or private Agent hosted acceptance exists. No hosted package provenance artifact or registry checksum exists. The hosted PostgreSQL and HTTP test results are recorded below.
 
 ## Contract and migration evidence
 
-AttemptId, heartbeat, printer discovery, and migration changes compile in Release. Their new runtime, authorization, idempotency, concurrency, migration-application, and HTTP acceptance tests did not execute. See `STAGE_7_3_1_DATABASE_MIGRATION_REVIEW.md` for migration details.
+AttemptId, heartbeat, printer discovery, and migration changes compiled in Release and passed the hosted PostgreSQL/HTTP suite. See `STAGE_7_3_1_DATABASE_MIGRATION_REVIEW.md` for migration details.
 
 ## Final validation additions
 
@@ -58,12 +58,24 @@ AttemptId, heartbeat, printer discovery, and migration changes compile in Releas
 - Release builds of the Backend unit tests, PostgreSQL integration tests, and API each passed with 0 warnings and 0 errors.
 - Targeted `dotnet format --verify-no-changes --no-restore` checks for the modified unit and integration test files passed.
 - The new document-storage tests cover trailing root separators, case-variant sibling path escape on case-sensitive filesystems, and handle release after cancellation. Their local run was blocked before test discovery by Application Control (`0x800711C7`).
-- The PostgreSQL migration test now exercises an isolated database upgrade, rollback, and re-upgrade; it compiled but awaits the single authorized hosted PostgreSQL workflow.
+- The PostgreSQL migration test exercises an isolated database upgrade, rollback, and re-upgrade; it passed in the hosted PostgreSQL workflow.
 - Two normalized local package builds were byte-identical. Candidate SHA-256: `6912090324CAEB45034B9D88621871E5A084F27AE5F91BC5EFE940D6ED46A030` from package source commit `fba24dd7e61766d82a5bab15dee7d8f7b03f75f5`. This is not a published package hash.
+
+## Hosted Backend CI
+
+- Workflow: `CI`, run `50546508513` (workflow_dispatch), commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`.
+- Runner: `ubuntu-26.04`; PostgreSQL service: `postgres:18-alpine`.
+- Jobs: Backend passed; PostgreSQL Integration passed; Admin Web passed; Configuration passed.
+- Backend unit tests: `35/35` passed; TRX artifact `backend-unit-test-results`, ID `17333312323`.
+- PostgreSQL integration and HTTP tests: `55/55` passed, 0 failed, 0 not executed; TRX artifact `backend-postgresql-integration-test-results`, ID `17333391338`.
+- The isolated Stage 7.3.1 migration upgrade/rollback/re-upgrade test passed.
+- Run URL: https://github.com/markeriz/direct-print-cloud-public/actions/runs/50546508513
+
+The workflow performs locked restore before integration tests and now uses `dotnet test --no-restore` to prevent an implicit unlocked restore.
 
 ## Workspace and publication status
 
-- Public contract workspace branch: `stage7.2-agent-enrollment-authentication`, baseline `9d5f5d0541cf03e0fe5c7d311294b6fba6e85e3a`; Stage changes/reports remain local and uncommitted.
-- Public package branch: `agent-credentials-package-v1`; latest remote commit `9741dc58e100b53047a8f1d55ad8ab3a4238cf98`. Local-only test correction is `263f7a6`.
-- Private acceptance branch: `stage7.2.3q-windows-ci-acceptance`, baseline `30ecc09dabc55cf5dcfbbf0cba4e481e09fd0042`; package adapter, references, workflow, and lockfile changes remain local and uncommitted.
-- Public `main` and private remote branches were not merged or changed. The package was not published.
+- Public contract workspace branch: `stage7.2-agent-enrollment-authentication`, commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`; pushed to the feature branch only, not merged.
+- Public package branch: `agent-credentials-package-v1`; latest remote commit remains `9741dc58e100b53047a8f1d55ad8ab3a4238cf98`. Local-only test correction is `263f7a6`; local publication/provenance fix is `fba24dd7e61766d82a5bab15dee7d8f7b03f75f5`.
+- The separate private acceptance workspace and its local adapter/lockfile changes were not modified or pushed; private branch names and commit identifiers are omitted from this public report.
+- Public `main` and private remote branches were not merged or changed. The package was not published. The untracked Agent setup/workflow directory was preserved locally and excluded from the Backend push.
