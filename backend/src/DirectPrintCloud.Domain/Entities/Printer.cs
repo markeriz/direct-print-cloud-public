@@ -41,4 +41,5 @@ public sealed class Printer
     public void Approve(Guid? agentId, DateTimeOffset now) { ApprovalStatus = ApprovalStatus.AppApproved; IsActive = true; AgentId = agentId; LastSeenAtUtc = now; UpdatedAtUtc = now; }
     public void Reject(DateTimeOffset now) { ApprovalStatus = ApprovalStatus.Rejected; IsActive = false; UpdatedAtUtc = now; }
     public void Disable(DateTimeOffset now) { ApprovalStatus = ApprovalStatus.Disabled; IsActive = false; UpdatedAtUtc = now; }
+    public void Observe(DateTimeOffset now) { LastSeenAtUtc = now; UpdatedAtUtc = now; }
 }

@@ -30,6 +30,20 @@ public sealed class AgentApprovalTests
         Assert.AreEqual(revokedAt, agent.RevokedAtUtc);
     }
 
+    [TestMethod]
+    public void Disable_MakesAgentInactiveAndPreservesCredential()
+    {
+        var agent = CreateAgent();
+        agent.Approve();
+        var credentialHash = agent.CredentialHash;
+        var now = DateTimeOffset.UtcNow;
+
+        Assert.IsTrue(agent.Disable(now));
+        Assert.IsFalse(agent.IsActive);
+        Assert.AreEqual(ApprovalStatus.Disabled, agent.ApprovalStatus);
+        Assert.AreEqual(credentialHash, agent.CredentialHash);
+    }
+
     private static Agent CreateAgent()
     {
         return new Agent(Guid.NewGuid(), Guid.NewGuid(), "Agent", "machine-01", "credential-hash");

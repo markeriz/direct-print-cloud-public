@@ -1,4 +1,5 @@
 using DirectPrintCloud.Api.Security;
+using DirectPrintCloud.Api.Services;
 using DirectPrintCloud.Contracts;
 using DirectPrintCloud.Domain.Entities;
 using DirectPrintCloud.Domain.Enums;
@@ -7,15 +8,18 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Claims;
+using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Options;
 
 namespace DirectPrintCloud.Api.Controllers;
 
 [ApiController]
 [Authorize]
 [Route("api/v1/agents")]
-public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerBase
+public sealed class AgentsController(DirectPrintCloudDbContext db, IOptions<AgentHeartbeatOptions> heartbeatOptions) : ControllerBase
 {
     [HttpPost("enrollment-codes")]
+    [EnableRateLimiting("agent-enrollment")]
     public async Task<IActionResult> CreateEnrollmentCode(CancellationToken cancellationToken)
     {
         var context = await ResolveContextAsync(cancellationToken);
@@ -30,19 +34,38 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
 
     [AllowAnonymous]
     [HttpPost("enroll")]
+    [EnableRateLimiting("agent-enrollment")]
     public async Task<IActionResult> Enroll([FromBody] AgentEnrollRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Code) || request.Code.Length > 200 ||
             string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(request.MachineIdentifier))
             return ValidationProblem();
         var hash = CryptoHelper.Sha256Hex(request.Code);
-        var enrollment = await db.EnrollmentCodes.Include(x => x.Organization).SingleOrDefaultAsync(x => x.CodeHash == hash, cancellationToken);
-        if (enrollment is null) return Problem("Enrollment code is invalid.", statusCode: 400, title: "Invalid enrollment code");
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var enrollment = await db.EnrollmentCodes
+            .FromSqlInterpolated($"""SELECT * FROM enrollment_codes WHERE "CodeHash" = {hash} FOR UPDATE""")
+            .Include(x => x.Organization)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (enrollment is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return Problem("Enrollment code is invalid.", statusCode: 400, title: "Invalid enrollment code");
+        }
         if (!enrollment.Organization.IsActive)
+        {
+            await transaction.RollbackAsync(cancellationToken);
             return Problem("The organization is inactive.", statusCode: 403, title: "Forbidden");
-        if (!enrollment.IsUsable(DateTimeOffset.UtcNow)) return Problem("Enrollment code is expired or already used.", statusCode: 409, title: "Conflict");
+        }
+        if (!enrollment.IsUsable(DateTimeOffset.UtcNow))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return Problem("Enrollment code is expired or already used.", statusCode: 409, title: "Conflict");
+        }
         if (await db.Agents.AnyAsync(x => x.OrganizationId == enrollment.OrganizationId && x.MachineIdentifier == request.MachineIdentifier.Trim(), cancellationToken))
+        {
+            await transaction.RollbackAsync(cancellationToken);
             return Problem("Machine is already enrolled.", statusCode: 409, title: "Conflict");
+        }
 
         var credential = CryptoHelper.RandomToken();
         var agent = new Agent(Guid.NewGuid(), enrollment.OrganizationId, request.Name, request.MachineIdentifier, CryptoHelper.Sha256Hex(credential));
@@ -50,6 +73,7 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
         db.Agents.Add(agent);
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), enrollment.OrganizationId, null, agent.Id, "agent.enrolled", "Agent", agent.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
         return Ok(new AgentEnrollResponse(agent.Id, credential));
     }
 
@@ -59,9 +83,18 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
         var context = await ResolveContextAsync(cancellationToken);
         if (context is null) return Forbid();
         page = Math.Clamp(page, 1, int.MaxValue); pageSize = Math.Clamp(pageSize, 1, 100);
+        var now = DateTimeOffset.UtcNow;
         var agents = await db.Agents.Where(x => x.OrganizationId == context.OrganizationId)
             .OrderBy(x => x.Name).Skip((page - 1) * pageSize).Take(pageSize)
-            .Select(x => new AgentResponse(x.Id, x.Name, x.MachineIdentifier, x.IsActive, x.ApprovalStatus.ToString(), x.CredentialVersion, x.LastHeartbeatAtUtc)).ToListAsync(cancellationToken);
+            .Select(x => new AgentResponse(
+                x.Id, x.Name, x.MachineIdentifier, x.IsActive, x.ApprovalStatus.ToString(),
+                x.CredentialVersion, x.LastHeartbeatAtUtc, x.AgentVersion,
+                x.LastHeartbeatAtUtc.HasValue
+                    && x.LastHeartbeatAtUtc <= now
+                    && x.LastHeartbeatAtUtc >= now.AddSeconds(-heartbeatOptions.Value.OfflineThresholdSeconds)
+                        ? "Online"
+                        : x.LastHeartbeatAtUtc.HasValue ? "Offline" : "NeverSeen"))
+            .ToListAsync(cancellationToken);
         return Ok(agents);
     }
 
@@ -71,7 +104,7 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
         var context = await ResolveContextAsync(cancellationToken);
         if (context is null) return Forbid();
         var agent = await db.Agents.SingleOrDefaultAsync(x => x.Id == agentId && x.OrganizationId == context.OrganizationId, cancellationToken);
-        return agent is null ? NotFound() : Ok(new AgentResponse(agent.Id, agent.Name, agent.MachineIdentifier, agent.IsActive, agent.ApprovalStatus.ToString(), agent.CredentialVersion, agent.LastHeartbeatAtUtc));
+        return agent is null ? NotFound() : Ok(CreateAgentResponse(agent, DateTimeOffset.UtcNow));
     }
 
     [HttpPost("{agentId:guid}/approve")]
@@ -82,6 +115,9 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
 
     [HttpPost("{agentId:guid}/revoke")]
     public async Task<IActionResult> Revoke(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "revoked", a => { a.Revoke(DateTimeOffset.UtcNow); return true; }, cancellationToken);
+
+    [HttpPost("{agentId:guid}/disable")]
+    public async Task<IActionResult> Disable(Guid agentId, CancellationToken cancellationToken) => await MutateAgentAsync(agentId, "disabled", a => a.Disable(DateTimeOffset.UtcNow), cancellationToken);
 
     [HttpPost("{agentId:guid}/rotate-credentials")]
     public async Task<IActionResult> RotateCredential(Guid agentId, CancellationToken cancellationToken)
@@ -107,8 +143,13 @@ public sealed class AgentsController(DirectPrintCloudDbContext db) : ControllerB
             return Problem("A revoked Agent cannot be approved again.", statusCode: StatusCodes.Status409Conflict, title: "Conflict");
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), context.OrganizationId, context.UserId, agent.Id, $"agent.{action}", "Agent", agent.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
-        return Ok(new AgentResponse(agent.Id, agent.Name, agent.MachineIdentifier, agent.IsActive, agent.ApprovalStatus.ToString(), agent.CredentialVersion, agent.LastHeartbeatAtUtc));
+        return Ok(CreateAgentResponse(agent, DateTimeOffset.UtcNow));
     }
+
+    private AgentResponse CreateAgentResponse(Agent agent, DateTimeOffset now)
+        => new(agent.Id, agent.Name, agent.MachineIdentifier, agent.IsActive, agent.ApprovalStatus.ToString(),
+            agent.CredentialVersion, agent.LastHeartbeatAtUtc, agent.AgentVersion,
+            heartbeatOptions.Value.GetStatus(agent.LastHeartbeatAtUtc, now));
 
     private async Task<OrganizationContextResult?> ResolveContextAsync(CancellationToken cancellationToken)
     {

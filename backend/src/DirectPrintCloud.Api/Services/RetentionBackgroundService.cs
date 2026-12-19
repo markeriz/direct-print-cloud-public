@@ -32,32 +32,55 @@ public sealed class RetentionBackgroundService(IServiceScopeFactory scopeFactory
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<DirectPrintCloudDbContext>();
         var now = DateTimeOffset.UtcNow;
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var expiredJobs = await db.PrintJobs.Where(x =>
-            x.Status != PrintJobStatus.SpoolerCompleted &&
-            x.Status != PrintJobStatus.Failed &&
-            x.Status != PrintJobStatus.Cancelled &&
-            x.Status != PrintJobStatus.Expired &&
-            x.ExpiresAtUtc <= now).Take(100).ToListAsync(cancellationToken);
-        foreach (var job in expiredJobs)
+        var ambiguous = await db.PrintJobs.FromSqlInterpolated($"""
+            SELECT * FROM print_jobs
+            WHERE "Status" IN ({(int)PrintJobStatus.Submitting}, {(int)PrintJobStatus.SubmittedToSpooler})
+              AND "LeaseExpiresAtUtc" IS NOT NULL
+              AND "LeaseExpiresAtUtc" <= {now}
+            FOR UPDATE SKIP LOCKED
+            LIMIT 100
+            """).ToListAsync(cancellationToken);
+        foreach (var job in ambiguous)
         {
             var previous = job.Status;
-            job.TransitionTo(PrintJobStatus.Expired, now);
+            if (!job.MarkAmbiguousSubmissionUnknown(now)) continue;
             db.PrintJobEvents.Add(new DirectPrintCloud.Domain.Entities.PrintJobEvent(
-                Guid.NewGuid(), job.Id, previous, PrintJobStatus.Expired, "JobExpired", "Background", null,
+                Guid.NewGuid(), job.Id, previous, PrintJobStatus.Unknown, "SubmissionAmbiguityRecovered", "Background", null,
                 Guid.NewGuid().ToString("N"), null));
         }
 
-        var abandoned = await db.PrintJobs.Where(x =>
-            x.Status == PrintJobStatus.Claimed &&
-            x.LeaseExpiresAtUtc != null &&
-            x.LeaseExpiresAtUtc <= now).Take(100).ToListAsync(cancellationToken);
-        foreach (var job in abandoned)
+        var safeAbandoned = await db.PrintJobs.FromSqlInterpolated($"""
+            SELECT * FROM print_jobs
+            WHERE "Status" IN ({(int)PrintJobStatus.Claimed}, {(int)PrintJobStatus.Downloading}, {(int)PrintJobStatus.Prepared})
+              AND "LeaseExpiresAtUtc" IS NOT NULL
+              AND "LeaseExpiresAtUtc" <= {now}
+            FOR UPDATE SKIP LOCKED
+            LIMIT 100
+            """).ToListAsync(cancellationToken);
+        foreach (var job in safeAbandoned)
         {
             var previous = job.Status;
-            job.TransitionTo(PrintJobStatus.Queued, now);
+            if (!job.RequeueAfterSafeLeaseExpiry(now)) continue;
             db.PrintJobEvents.Add(new DirectPrintCloud.Domain.Entities.PrintJobEvent(
                 Guid.NewGuid(), job.Id, previous, PrintJobStatus.Queued, "LeaseExpired", "Background", null,
+                Guid.NewGuid().ToString("N"), null));
+        }
+
+        var expiredJobs = await db.PrintJobs.FromSqlInterpolated($"""
+            SELECT * FROM print_jobs
+            WHERE "Status" IN ({(int)PrintJobStatus.Queued}, {(int)PrintJobStatus.Failed})
+              AND "ExpiresAtUtc" <= {now}
+            FOR UPDATE SKIP LOCKED
+            LIMIT 100
+            """).ToListAsync(cancellationToken);
+        foreach (var job in expiredJobs)
+        {
+            var previous = job.Status;
+            if (!job.TransitionTo(PrintJobStatus.Expired, now)) continue;
+            db.PrintJobEvents.Add(new DirectPrintCloud.Domain.Entities.PrintJobEvent(
+                Guid.NewGuid(), job.Id, previous, PrintJobStatus.Expired, "JobExpired", "Background", null,
                 Guid.NewGuid().ToString("N"), null));
         }
 
@@ -68,5 +91,6 @@ public sealed class RetentionBackgroundService(IServiceScopeFactory scopeFactory
         db.EnrollmentCodes.RemoveRange(enrollmentCodes);
 
         await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 }
