@@ -32,10 +32,10 @@ public sealed class WindowsCredentialFileStoreTests
                 session.VerifyFileSecurity("credential.bin");
             }
 
-            var encrypted = await File.ReadAllBytesAsync(Path.Combine(root, "Agent", "credential.bin"));
+            var encrypted = await File.ReadAllBytesAsync(Path.Combine(root, "Store", "Agent", "credential.bin"));
             Assert.IsFalse(Encoding.UTF8.GetString(encrypted).Contains("credential-payload-test", StringComparison.Ordinal));
-            AssertAcl(Path.Combine(root, "Agent"), isDirectory: true);
-            AssertAcl(Path.Combine(root, "Agent", "credential.bin"), isDirectory: false);
+            AssertAcl(Path.Combine(root, "Store", "Agent"), isDirectory: true);
+            AssertAcl(Path.Combine(root, "Store", "Agent", "credential.bin"), isDirectory: false);
         }
         finally
         {
@@ -82,7 +82,7 @@ public sealed class WindowsCredentialFileStoreTests
             {
             }
 
-            Assert.IsFalse(File.Exists(Path.Combine(root, "Agent", "credential.bin")));
+            Assert.IsFalse(File.Exists(Path.Combine(root, "Store", "Agent", "credential.bin")));
         }
         finally
         {
@@ -167,7 +167,7 @@ public sealed class WindowsCredentialFileStoreTests
             await session.CreateAsync("credential.bin", Encoding.UTF8.GetBytes("system-identity"));
             session.VerifyFileSecurity("credential.bin");
 
-            var security = new FileInfo(Path.Combine(root, "Agent", "credential.bin"))
+            var security = new FileInfo(Path.Combine(root, "Store", "Agent", "credential.bin"))
                 .GetAccessControl(AccessControlSections.Access);
             var rules = security.GetAccessRules(true, true, typeof(SecurityIdentifier))
                 .Cast<FileSystemAccessRule>()
@@ -197,7 +197,7 @@ public sealed class WindowsCredentialFileStoreTests
             await using var session = await CreateStore(root, serviceSid: currentSid.Value).OpenSessionAsync();
             await session.CreateAsync("credential.bin", Encoding.UTF8.GetBytes("owner-check"));
 
-            var directorySecurity = new DirectoryInfo(Path.Combine(root, "Agent"))
+            var directorySecurity = new DirectoryInfo(Path.Combine(root, "Store", "Agent"))
                 .GetAccessControl(AccessControlSections.Owner);
             Assert.AreEqual(currentSid, directorySecurity.GetOwner(typeof(SecurityIdentifier)));
         }
@@ -325,7 +325,7 @@ public sealed class WindowsCredentialFileStoreTests
     public async Task ProcessCrashDuringReplaceRecoversCommittedPayloadAfterRestart()
     {
         var root = CreateRoot();
-        var dataDirectory = Path.Combine(root, "Agent");
+        var dataDirectory = Path.Combine(root, "Store", "Agent");
         var readyName = "credential-ready-" + Guid.NewGuid().ToString("N");
         var continueName = "credential-continue-" + Guid.NewGuid().ToString("N");
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
@@ -384,7 +384,7 @@ public sealed class WindowsCredentialFileStoreTests
     public async Task ProcessCrashReleasesCrossProcessLockWithoutDeletingLockFile()
     {
         var root = CreateRoot();
-        var dataDirectory = Path.Combine(root, "Agent");
+        var dataDirectory = Path.Combine(root, "Store", "Agent");
         var readyName = "credential-lock-ready-" + Guid.NewGuid().ToString("N");
         var releaseName = "credential-lock-release-" + Guid.NewGuid().ToString("N");
         using var ready = new EventWaitHandle(false, EventResetMode.ManualReset, readyName);
@@ -454,7 +454,7 @@ public sealed class WindowsCredentialFileStoreTests
     public async Task ConcurrentProcessesSerializeLifecycleWrites()
     {
         var root = CreateRoot();
-        var dataDirectory = Path.Combine(root, "Agent");
+        var dataDirectory = Path.Combine(root, "Store", "Agent");
         var gateName = "credential-writers-gate-" + Guid.NewGuid().ToString("N");
         using var gate = new EventWaitHandle(false, EventResetMode.ManualReset, gateName);
         var startedNames = Enumerable.Range(0, 3)
@@ -542,7 +542,7 @@ public sealed class WindowsCredentialFileStoreTests
     public async Task SecondProcessWaitsForLiveLockOwnerThenCompletes()
     {
         var root = CreateRoot();
-        var dataDirectory = Path.Combine(root, "Agent");
+        var dataDirectory = Path.Combine(root, "Store", "Agent");
         var holderReadyName = "credential-holder-ready-" + Guid.NewGuid().ToString("N");
         var releaseHolderName = "credential-holder-release-" + Guid.NewGuid().ToString("N");
         var writerStartedName = "credential-writer-started-" + Guid.NewGuid().ToString("N");
@@ -615,7 +615,7 @@ public sealed class WindowsCredentialFileStoreTests
     public async Task LockWaitTimesOutAndCanBeCancelledWithoutReleasingLiveOwner()
     {
         var root = CreateRoot();
-        var dataDirectory = Path.Combine(root, "Agent");
+        var dataDirectory = Path.Combine(root, "Store", "Agent");
         var holderReadyName = "credential-timeout-holder-ready-" + Guid.NewGuid().ToString("N");
         var releaseHolderName = "credential-timeout-holder-release-" + Guid.NewGuid().ToString("N");
         using var holderReady = new EventWaitHandle(false, EventResetMode.ManualReset, holderReadyName);
@@ -684,7 +684,7 @@ public sealed class WindowsCredentialFileStoreTests
         string? serviceSid = null)
     {
         var options = new WindowsCredentialFileStoreOptions(
-            Path.Combine(root, "Agent"),
+            Path.Combine(root, "Store", "Agent"),
             "credential.bin",
             serviceSid ?? LocalServiceSid.Value,
             lockTimeout: lockTimeout);
