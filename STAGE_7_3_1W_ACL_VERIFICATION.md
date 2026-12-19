@@ -18,8 +18,14 @@ Consequently, there is no verified readback for:
 - Denial of credential-file reads by NetworkService.
 - Removal of temporary unauthorized-test ACEs.
 
-The final cleanup artifact records `temporaryAclRulesRemoved=false`, `testRootRemoved=false`, and `Test root cleanup failed (UnauthorizedAccessException)`. Do not treat hosted-runner disposal as proof that the acceptance harness cleaned its resources.
+The final cleanup artifact records `testRootRemoved=false` and `Test root cleanup failed (UnauthorizedAccessException)`. The test root was not verified as removed by that hosted run.
+
+## Follow-up harness correction
+
+Local reproduction found that applying directory-inheritable ACEs recursively to an already-created service result file produced a protected empty DACL (`D:PAI`). The acceptance script now applies ACLs to empty harness directories before creating files or copying the probe, so children inherit the expected LocalService/Admin/System rules. It also captures the harness ACL readback. A local post-fix run confirmed LocalService inherited Modify on the result file and Read/Execute on the probe executable, and verified cleanup.
+
+This only validates harness provisioning. Local Application Control blocked the probe DLL before it could exercise the package ACLs. The corrected harness has not run on hosted Windows; actual package ACL readback and NetworkService denial remain unverified.
 
 ## Conclusion
 
-The added Windows ACL tests are useful regression coverage, but the required native ACL acceptance under the intended service identity did not pass. No claim is made that the production ACL policy is insecure or secure based on these incomplete native results.
+The added Windows ACL tests are useful regression coverage, but the required native package ACL acceptance under the intended service identity did not pass. No claim is made that the production ACL policy is insecure or secure based on these incomplete native results.

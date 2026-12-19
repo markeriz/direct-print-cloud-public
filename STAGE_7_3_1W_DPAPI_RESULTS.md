@@ -22,3 +22,7 @@ The package uses Windows Data Protection API with `DataProtectionScope.LocalMach
 - Final authorized run: [50549001392](https://github.com/markeriz/direct-print-cloud-public/actions/runs/50549001392), source `4efb188f2ae72973b78310c0c97a3026511b89b0`. The native acceptance returned `UnauthorizedAccessException`; no successful DPAPI operation under LocalService is evidenced.
 
 **Conclusion:** Passing package tests do not establish LocalService DPAPI acceptance. This requirement remains incomplete.
+
+## Follow-up local attempt
+
+After correcting harness ACL inheritance, a local SCM attempt created the service with `NT AUTHORITY\LocalService`, but Windows Application Control blocked the service probe DLL (`0x800711C7`; Code Integrity events 3077/3033). SCM reported timeout 1053. The service and test resources were removed. This is **Blocked by unavailable execution policy**, not a DPAPI pass; the worker did not run and the hosted two-run limit prevents another hosted attempt without renewed authorization.

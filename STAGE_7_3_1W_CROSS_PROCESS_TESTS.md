@@ -18,3 +18,5 @@ Local test execution was blocked by Windows Application Control (`0x800711C7`); 
 ## Conclusion
 
 Cross-process package regression coverage passed on hosted Windows. LocalService service-restart acceptance remains incomplete.
+
+The follow-up harness correction is commit `8781dcbe5f6223e45483460451c9c8d5703b464b`, after the two hosted runs. It does not change the package lock implementation or its tests; the workflow still requires a newly authorized hosted run to validate that final harness revision.

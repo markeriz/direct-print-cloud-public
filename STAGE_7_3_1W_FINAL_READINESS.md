@@ -21,6 +21,12 @@
 | Native cleanup | Failed | `testRootRemoved=false`; cleanup error is `UnauthorizedAccessException`. |
 | Publication disabled | Passed | Both manual dispatches used `publish=false`; publish jobs skipped. |
 
+## Post-review remediation (not hosted-validated)
+
+Local reproduction identified a harness ACL-ordering defect: recursive ACL reset after creating the result file yielded a protected empty DACL. Commit `8781dcbe5f6223e45483460451c9c8d5703b464b` applies ACLs before creating/copying child files, captures diagnostic and harness ACL evidence, removes the empty SCM password parameter, and grants cleanup access only after services stop. A local probe confirmed inherited harness-file permissions and successful resource cleanup.
+
+The local service worker still could not run: Application Control blocked the DLL (`0x800711C7`, Code Integrity 3077/3033), producing SCM timeout 1053. No credential-store operation under LocalService was executed. This follow-up commit was pushed after the two authorized hosted runs and has not been hosted-validated.
+
 ## Commands and test outcomes
 
 Local:
@@ -38,14 +44,16 @@ Hosted:
 - Run `50549001392`, source `4efb188f2ae72973b78310c0c97a3026511b89b0`: 18/18 tests and 3/3 repeated restart tests passed; native acceptance failed with `UnauthorizedAccessException` and cleanup did not remove the test root.
 - Runner: Windows Server 2022, image version `20261213.394.1`.
 - The authorized maximum of two new hosted runs has been used.
+- The final harness correction commit `8781dcbe5f6223e45483460451c9c8d5703b464b` is not covered by either hosted run.
 
 ## Git and publication
 
-- Acceptance code is on `agent-credentials-package-v1`, final code SHA `4efb188f2ae72973b78310c0c97a3026511b89b0`.
+- Acceptance code is on `agent-credentials-package-v1`; latest code SHA is `8781dcbe5f6223e45483460451c9c8d5703b464b`.
+- Latest hosted-tested code SHA is `4efb188f2ae72973b78310c0c97a3026511b89b0`; the harness correction is not covered by a hosted run.
 - No package or release was published; no tag was created.
 - Public application branches were not modified.
 - The local Application Control-blocked TRX remains untracked and preserved; it is not included in the report commit.
 
 ## Remaining work and next step
 
-The final `UnauthorizedAccessException` needs localization, and the harness must demonstrate successful teardown. Then rerun the native acceptance only with new owner authorization. Until a fresh hosted run proves LocalService DPAPI, ACL readback, NetworkService denial, restart/recovery, and cleanup, this stage does not meet acceptance criteria. Do not start Stage 7.3.2.
+The reproduced harness ACL-ordering defect has been corrected locally, but hosted verification remains outstanding. The owner must authorize a new hosted run for the latest commit. Until that run proves LocalService DPAPI, package ACL readback, NetworkService denial, restart/recovery, and cleanup, this stage does not meet acceptance criteria. Do not start Stage 7.3.2.
