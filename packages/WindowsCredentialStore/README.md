@@ -47,5 +47,6 @@ var bytes = await session.ReadAsync("credential.bin", cancellationToken);
 - Source path: `packages/WindowsCredentialStore`
 - Package ID/version: `DirectPrintCloud.WindowsCredentialStore` `1.0.0`
 - Hosted Windows acceptance builds and runs a separate temporary Windows Service under the actual `NT AUTHORITY\LocalService` identity, then verifies its LocalMachine DPAPI round-trip and exact file ACL. The service and test resources are removed and checked by the acceptance script.
+- Package publication is a separate manual workflow dispatch after Windows acceptance; an authorized owner must explicitly approve publication.
 - Exact source commit and SHA-256 package checksum are recorded in the Stage 7.3.1 package validation report after publication.
 - Consumers must pin an exact package version. Upgrade by changing the explicit version only after reviewing release notes, validating the new package checksum/provenance, and running the Windows acceptance suite.
