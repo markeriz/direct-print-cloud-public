@@ -38,13 +38,13 @@ The package source was pushed to the public repository's dedicated `agent-creden
 | `50543819612` | `abc41eef41f95fad5324939462da986e383877f2` | Failed, 0/15 passed | All tests failed while test fixtures supplied an existing parent directory with an ACL that the package correctly rejected. Native service stage and publication were skipped. |
 | `50544157438` | `9741dc58e100b53047a8f1d55ad8ab3a4238cf98` | Failed, 14/15 passed | The remaining test retained its verification session's exclusive lock while starting a writer. Native service stage and publication were skipped. TRX artifact was uploaded. |
 
-The test lock-lifetime defect was corrected locally in package commit `263f7a6`; that commit was not pushed or hosted-validated. Package source commit `fba24dd7e61766d82a5bab15dee7d8f7b03f75f5` adds deterministic archive metadata and removes automatic publication on branch pushes. Two separate normalized local builds produced the same SHA-256, `6912090324CAEB45034B9D88621871E5A084F27AE5F91BC5EFE940D6ED46A030`. This is a local candidate checksum, not a registry or accepted release checksum. The package changes are not pushed, the package was not published, and the consumer lockfiles must not be updated to this candidate.
+The test lock-lifetime correction (`263f7a6`) and archive normalization/manual-publication gate (`fba24dd`) are now pushed to the package branch, followed by workflow trigger hardening in `831ac58c808e1e31e44e1f6c4d992660690d53fe`. Package-branch pushes no longer launch the full Windows acceptance workflow; pull requests and manual dispatch remain available. Publishing requires a manual dispatch with the explicit publish input. Two normalized local builds produced the same SHA-256, `6912090324CAEB45034B9D88621871E5A084F27AE5F91BC5EFE940D6ED46A030`. This is a candidate checksum only, not a registry or accepted release checksum. The package was not published, consumer lockfiles were not updated, and the fixes have not been hosted-validated.
 
 ## Remaining work and decision
 
-1. The corrected test suite and actual LocalService acceptance have not passed on a hosted runner. The two permitted Stage 7.3.1 Windows runs were exhausted; another run requires owner approval.
+1. The corrected test suite and actual LocalService acceptance have not passed on a hosted runner. The two permitted Stage 7.3.1 Windows runs were exhausted; no third run was started.
 2. The package `1.0.0` has not been published. Its final registry hash is unavailable, so consumer lockfiles cannot yet be synchronized to the exact published artifact.
 3. The private adapter and public setup/Agent runtime paths have only build evidence; private Windows acceptance was not run.
 4. PostgreSQL migration, integration, and HTTP acceptance passed in run `50546508513`; see `STAGE_7_3_1_DATABASE_MIGRATION_REVIEW.md`.
 
-Do not treat the initial ACL gap as accepted and do not start Stage 7.3.2. Further hosted execution requires owner review and authorization because the Stage 7.3.1 two-run limit has been reached.
+Do not treat the initial ACL gap as accepted and do not start Stage 7.3.2. Stop for owner review; Windows acceptance must be scheduled under a separately authorized validation stage because the Stage 7.3.1 two-run limit has been reached.

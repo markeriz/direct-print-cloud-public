@@ -39,7 +39,7 @@ Two full hosted runs were used; this stage's two-run limit is exhausted.
 | `50543819612` | `abc41eef41f95fad5324939462da986e383877f2` | `windows-2022`, job `155957395822` | Build and restore passed. Package tests: 0 passed, 15 failed because each fixture used an existing parent directory whose ACL did not match the package's fail-closed policy. Native service stage and publication were skipped. TRX artifact `17332555451`. |
 | `50544157438` | `9741dc58e100b53047a8f1d55ad8ab3a4238cf98` | `windows-2022`, job `155958443552` | Restore/build passed. Package tests: 14 passed, 1 failed. The crash/restart test retained its verification session's exclusive lock while starting a writer, causing a bounded timeout. Formatting, LocalService probe, native acceptance, and publication were skipped. TRX artifact `17331864749`. |
 
-Run 2 TRX was downloaded from artifact `17331864749` (`windows-credential-store-trx`). The test-only lock-lifetime correction is local commit `263f7a6`; it builds and formats successfully but was not pushed or hosted-validated. The production package code was not changed in response to these two test failures.
+Run 2 TRX was downloaded from artifact `17331864749` (`windows-credential-store-trx`). The test-only lock-lifetime correction (`263f7a6`) was pushed to the package branch in `831ac58c808e1e31e44e1f6c4d992660690d53fe`; it builds and formats locally but has not been hosted-validated. The production package code was not changed in response to these two test failures.
 
 Workflow URLs:
 
@@ -76,6 +76,6 @@ The workflow performs locked restore before integration tests and now uses `dotn
 ## Workspace and publication status
 
 - Public contract workspace branch: `stage7.2-agent-enrollment-authentication`, commit `8cd2077f5bfd678a890875cb4443d9757b9a8727`; pushed to the feature branch only, not merged.
-- Public package branch: `agent-credentials-package-v1`; latest remote commit remains `9741dc58e100b53047a8f1d55ad8ab3a4238cf98`. Local-only test correction is `263f7a6`; local publication/provenance fix is `fba24dd7e61766d82a5bab15dee7d8f7b03f75f5`.
+- Public package branch: `agent-credentials-package-v1`, latest remote commit `831ac58c808e1e31e44e1f6c4d992660690d53fe`. The test correction, deterministic archive normalization, and manual publication/trigger safeguards are pushed. No Windows workflow ran after the changes because the two-run budget was exhausted.
 - The separate private acceptance workspace and its local adapter/lockfile changes were not modified or pushed; private branch names and commit identifiers are omitted from this public report.
 - Public `main` and private remote branches were not merged or changed. The package was not published. The untracked Agent setup/workflow directory was preserved locally and excluded from the Backend push.
