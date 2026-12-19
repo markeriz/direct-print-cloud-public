@@ -84,7 +84,7 @@ jobs:
         run: dotnet restore backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --locked-mode
 
       - name: Run PostgreSQL integration tests
-        run: dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release --logger "trx;LogFileName=postgresql-integration-tests.trx"
+        run: dotnet test backend/tests/DirectPrintCloud.IntegrationTests/DirectPrintCloud.IntegrationTests.csproj --configuration Release --no-restore --logger "trx;LogFileName=postgresql-integration-tests.trx"
 
       - name: Upload PostgreSQL integration test results
         if: always()

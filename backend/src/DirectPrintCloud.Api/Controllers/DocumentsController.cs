@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using DirectPrintCloud.Api.Security;
+using DirectPrintCloud.Api.Services;
 using DirectPrintCloud.Contracts;
 using DirectPrintCloud.Domain.Entities;
 using DirectPrintCloud.Domain.Enums;
@@ -44,8 +45,8 @@ public sealed class DocumentsController(DirectPrintCloudDbContext db, IConfigura
 
         Directory.CreateDirectory(fullRoot);
         var storageKey = $"{context.OrganizationId:N}/{Guid.NewGuid():N}.pdf";
-        var destination = Path.GetFullPath(Path.Combine(fullRoot, storageKey));
-        if (!destination.StartsWith(fullRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        var destination = DocumentStorageService.ResolveContainedPath(fullRoot, storageKey);
+        if (destination is null)
             return Problem("Invalid document storage path.", statusCode: 500, title: "Storage unavailable");
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
         var temp = destination + ".tmp";
@@ -89,6 +90,14 @@ public sealed class DocumentsController(DirectPrintCloudDbContext db, IConfigura
         if (context is null) return Forbid();
         var document = await db.Documents.SingleOrDefaultAsync(x => x.Id == documentId && x.OrganizationId == context.OrganizationId, cancellationToken);
         if (document is null) return NotFound();
+        var root = configuration["DocumentStorage:RootPath"];
+        string? path = null;
+        if (!string.IsNullOrWhiteSpace(root))
+        {
+            path = DocumentStorageService.ResolveContainedPath(root, document.StorageKey);
+            if (path is null)
+                return Problem("Invalid document storage path.", statusCode: 500, title: "Storage unavailable");
+        }
         var active = await db.PrintJobs.AnyAsync(x => x.DocumentId == documentId &&
             x.Status != PrintJobStatus.SpoolerCompleted &&
             x.Status != PrintJobStatus.Failed &&
@@ -98,12 +107,7 @@ public sealed class DocumentsController(DirectPrintCloudDbContext db, IConfigura
         db.Documents.Remove(document);
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), context.OrganizationId, context.UserId, null, "document.deleted", "Document", document.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
-        var root = configuration["DocumentStorage:RootPath"];
-        if (!string.IsNullOrWhiteSpace(root))
-        {
-            var path = Path.GetFullPath(Path.Combine(root, document.StorageKey));
-            if (System.IO.File.Exists(path)) System.IO.File.Delete(path);
-        }
+        if (path is not null && System.IO.File.Exists(path)) System.IO.File.Delete(path);
         return NoContent();
     }
 

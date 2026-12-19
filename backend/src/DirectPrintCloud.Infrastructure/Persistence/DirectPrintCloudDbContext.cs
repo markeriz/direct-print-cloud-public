@@ -17,6 +17,7 @@ public sealed class DirectPrintCloudDbContext : DbContext
     public DbSet<EnrollmentCode> EnrollmentCodes => Set<EnrollmentCode>();
     public DbSet<PrintJob> PrintJobs => Set<PrintJob>();
     public DbSet<PrintJobEvent> PrintJobEvents => Set<PrintJobEvent>();
+    public DbSet<PrinterDiscovery> PrinterDiscoveries => Set<PrinterDiscovery>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)

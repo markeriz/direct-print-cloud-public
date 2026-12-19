@@ -10,11 +10,17 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
+using System.Threading.RateLimiting;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddControllers();
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddScoped<DocumentStorageService>();
+builder.Services.AddOptions<AgentHeartbeatOptions>()
+    .BindConfiguration("AgentHeartbeat")
+    .Validate(options => options.IsValid(), "Agent heartbeat intervals must be positive, bounded, and the offline threshold must not be shorter than the expected interval.")
+    .ValidateOnStart();
 builder.Services.AddHostedService<RetentionBackgroundService>();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddOpenApi();
@@ -37,7 +43,7 @@ foreach (var proxyAddress in forwardedHeadersKnownProxies)
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
-    options.ForwardedHeaders = ForwardedHeaders.XForwardedProto;
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedProto | ForwardedHeaders.XForwardedFor;
     options.ForwardLimit = 1;
     foreach (var knownProxy in knownProxies)
         options.KnownProxies.Add(knownProxy);
@@ -147,6 +153,23 @@ builder.Services.AddRateLimiter(options =>
         limiter.PermitLimit = 10;
         limiter.Window = TimeSpan.FromMinutes(1);
         limiter.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("agent-enrollment", limiter =>
+    {
+        limiter.PermitLimit = 10;
+        limiter.Window = TimeSpan.FromMinutes(1);
+        limiter.QueueLimit = 0;
+    });
+    options.AddPolicy("agent-auth", context =>
+    {
+        var partitionKey = context.Connection.RemoteIpAddress?.MapToIPv6().ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
+        {
+            PermitLimit = 60,
+            Window = TimeSpan.FromMinutes(1),
+            QueueLimit = 0,
+            AutoReplenishment = true
+        });
     });
 });
 

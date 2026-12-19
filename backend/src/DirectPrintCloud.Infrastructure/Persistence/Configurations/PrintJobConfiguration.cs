@@ -20,6 +20,7 @@ public sealed class PrintJobConfiguration : IEntityTypeConfiguration<PrintJob>
         builder.HasIndex(x => new { x.OrganizationId, x.RequestedByUserId, x.IdempotencyKey }).IsUnique();
         builder.HasIndex(x => new { x.Status, x.Priority, x.CreatedAtUtc });
         builder.HasIndex(x => new { x.AssignedAgentId, x.LeaseExpiresAtUtc });
+        builder.HasIndex(x => x.ActiveAttemptId).IsUnique().HasFilter("\"ActiveAttemptId\" IS NOT NULL");
         builder.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Document).WithMany().HasForeignKey(x => x.DocumentId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Printer).WithMany().HasForeignKey(x => x.PrinterId).OnDelete(DeleteBehavior.Restrict);

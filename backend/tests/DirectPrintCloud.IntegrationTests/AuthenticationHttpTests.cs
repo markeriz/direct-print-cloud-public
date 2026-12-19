@@ -6,6 +6,8 @@ using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using DirectPrintCloud.Infrastructure.Persistence;
+using DirectPrintCloud.Api.Security;
+using DirectPrintCloud.Domain.Entities;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
@@ -647,16 +649,17 @@ public sealed class AuthenticationHttpTests
         {
             var requests = new (HttpMethod Method, string Path, object? Body)[]
             {
-                (HttpMethod.Post, "/api/v1/agent/heartbeat", null),
+                (HttpMethod.Post, "/api/v1/agent/heartbeat", new { agentVersion = "1.0.0" }),
                 (HttpMethod.Post, "/api/v1/agent/jobs/claim", null),
                 (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/renew", new { leaseId = Guid.NewGuid() }),
                 (HttpMethod.Get, $"/api/v1/agent/jobs/{Guid.NewGuid()}/document", null),
                 (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/events", new
                 {
+                    attemptId = Guid.NewGuid(),
                     status = "DOWNLOADING",
                     correlationId = Guid.NewGuid().ToString("N")
                 }),
-                (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/complete", null)
+                (HttpMethod.Post, $"/api/v1/agent/jobs/{Guid.NewGuid()}/complete", new { attemptId = Guid.NewGuid() })
             };
 
             var client = CreateClient(factory);
@@ -680,6 +683,684 @@ public sealed class AuthenticationHttpTests
                 $"DELETE FROM agents WHERE \"Id\" = {agentId}");
             await db.Database.ExecuteSqlInterpolatedAsync(
                 $"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task AgentHeartbeat_ReportsAuthenticatedIdentityAndServerPolicy()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var otherOrganizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var otherAgentId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        var otherCredential = CryptoHelper.RandomToken();
+        var credentialHash = CryptoHelper.Sha256Hex(credential);
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Heartbeat Org", $"heartbeat-{Guid.NewGuid():N}");
+            var otherOrganization = new Organization(otherOrganizationId, "Other Heartbeat Org", $"heartbeat-other-{Guid.NewGuid():N}");
+            var agent = new Agent(agentId, organizationId, "Heartbeat Agent", $"heartbeat-machine-{Guid.NewGuid():N}", credentialHash);
+            var otherAgent = new Agent(otherAgentId, otherOrganizationId, "Other Agent", $"other-machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(otherCredential));
+            agent.Approve();
+            otherAgent.Approve();
+            db.Organizations.AddRange(organization, otherOrganization);
+            db.Agents.AddRange(agent, otherAgent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/heartbeat")
+            {
+                Content = JsonContent.Create(new
+                {
+                    agentVersion = "1.2.3",
+                    agentId = otherAgentId,
+                    organizationId = otherOrganizationId,
+                    approvalStatus = "Disabled"
+                })
+            };
+            request.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var response = await client.SendAsync(request);
+            Assert.AreEqual(HttpStatusCode.OK, response.StatusCode);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+            var root = json.RootElement;
+            Assert.AreEqual(agentId, root.GetProperty("agentId").GetGuid());
+            Assert.AreEqual(organizationId, root.GetProperty("organizationId").GetGuid());
+            Assert.AreEqual("Online", root.GetProperty("agentStatus").GetString());
+            Assert.AreEqual("AppApproved", root.GetProperty("approvalStatus").GetString());
+            Assert.AreEqual(300, root.GetProperty("expectedHeartbeatIntervalSeconds").GetInt32());
+            Assert.AreEqual(900, root.GetProperty("offlineThresholdSeconds").GetInt32());
+            var serverTime = root.GetProperty("serverTimeUtc").GetDateTimeOffset();
+            var heartbeatTime = root.GetProperty("lastHeartbeatAtUtc").GetDateTimeOffset();
+            Assert.AreEqual(TimeSpan.Zero, serverTime.Offset);
+            Assert.AreEqual(serverTime, heartbeatTime);
+
+            await using var verifyDb = await OpenDbAsync();
+            var persistedAgent = await verifyDb.Agents.SingleAsync(x => x.Id == agentId);
+            var untouchedAgent = await verifyDb.Agents.SingleAsync(x => x.Id == otherAgentId);
+            Assert.AreEqual("1.2.3", persistedAgent.AgentVersion);
+            Assert.AreEqual(credentialHash, persistedAgent.CredentialHash);
+            Assert.AreEqual(1, persistedAgent.CredentialVersion);
+            Assert.IsNotNull(persistedAgent.LastHeartbeatAtUtc);
+            Assert.IsNull(untouchedAgent.LastHeartbeatAtUtc);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" IN ({agentId}, {otherAgentId})");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" IN ({organizationId}, {otherOrganizationId})");
+        }
+    }
+
+    [TestMethod]
+    public async Task RealClaimEndpoint_ClaimsMigratedSchemaJobAndRejectsWrongAgent()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var otherAgentId = Guid.NewGuid();
+        var printerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Claim Org", $"claim-{Guid.NewGuid():N}");
+            var user = new User(userId, $"claim-{Guid.NewGuid():N}@example.invalid",
+                $"CLAIM-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Claim User");
+            var agent = new Agent(agentId, organizationId, "Claim Agent", $"claim-machine-{Guid.NewGuid():N}",
+                CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            var otherAgent = new Agent(otherAgentId, organizationId, "Other Claim Agent", $"other-machine-{Guid.NewGuid():N}",
+                CryptoHelper.Sha256Hex(CryptoHelper.RandomToken()));
+            otherAgent.Approve();
+            var printer = new Printer(printerId, organizationId, "Claim Printer", null, agentId, $"claim-printer-{Guid.NewGuid():N}");
+            printer.Approve(agentId, DateTimeOffset.UtcNow);
+            var document = new Document(documentId, organizationId, user.Id, "claim.pdf",
+                $"claim/{Guid.NewGuid():N}.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
+            document.Accept(1);
+            var job = new PrintJob(jobId, organizationId, documentId, printerId, user.Id,
+                $"claim-{Guid.NewGuid():N}", 1, "A4", "Portrait", "Mono", "None", 50, DateTimeOffset.UtcNow.AddHours(1));
+            db.Organizations.Add(organization);
+            db.Users.Add(user);
+            db.Agents.Add(agent);
+            db.Agents.Add(otherAgent);
+            db.Printers.Add(printer);
+            db.Documents.Add(document);
+            db.PrintJobs.Add(job);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            using var first = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/jobs/claim");
+            first.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var firstResponse = await client.SendAsync(first);
+            Assert.AreEqual(HttpStatusCode.OK, firstResponse.StatusCode);
+            using var firstJson = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync());
+            var claimed = firstJson.RootElement.GetProperty("jobs");
+            Assert.AreEqual(1, claimed.GetArrayLength());
+            Assert.AreEqual(jobId, claimed[0].GetProperty("jobId").GetGuid());
+            Assert.IsTrue(claimed[0].GetProperty("leaseId").GetGuid() != Guid.Empty);
+            Assert.IsTrue(claimed[0].GetProperty("attemptId").GetGuid() != Guid.Empty);
+            await using (var verifyDb = await OpenDbAsync())
+            {
+                var persisted = await verifyDb.PrintJobs.SingleAsync(x => x.Id == jobId);
+                Assert.AreEqual(claimed[0].GetProperty("attemptId").GetGuid(), persisted.ActiveAttemptId);
+                Assert.IsTrue(await verifyDb.PrintJobEvents.AnyAsync(x =>
+                    x.PrintJobId == jobId && x.AttemptId == persisted.ActiveAttemptId));
+            }
+
+            using var second = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/jobs/claim");
+            second.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var secondResponse = await client.SendAsync(second);
+            Assert.AreEqual(HttpStatusCode.OK, secondResponse.StatusCode);
+            using var secondJson = JsonDocument.Parse(await secondResponse.Content.ReadAsStringAsync());
+            Assert.AreEqual(0, secondJson.RootElement.GetProperty("jobs").GetArrayLength());
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM print_jobs WHERE \"Id\" = {jobId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM documents WHERE \"Id\" = {documentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printers WHERE \"Id\" = {printerId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"OrganizationId\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM users WHERE \"Id\" = {userId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task PrinterDiscoverySync_IsOrganizationBoundAndIdempotent()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Discovery Org", $"discovery-{Guid.NewGuid():N}");
+            var agent = new Agent(agentId, organizationId, "Discovery Agent", $"machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            db.Organizations.Add(organization);
+            db.Agents.Add(agent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            var body = new
+            {
+                printers = new[]
+                {
+                    new
+                    {
+                        systemIdentifier = "stable-printer-01",
+                        displayName = "Office Printer",
+                        driverName = "Test Driver",
+                        connectionType = "Network",
+                        capabilitiesJson = "{\"duplex\":true}",
+                        capabilities = new[] { "pdf", "color" },
+                        paperSizes = new[] { "A4", "Letter" },
+                        supportsColor = true,
+                        supportsDuplex = true,
+                        isDefault = true,
+                        available = true,
+                        organizationId = Guid.NewGuid(),
+                        agentId = Guid.NewGuid(),
+                        approvalStatus = "AppApproved"
+                    }
+                }
+            };
+
+            using var first = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/printers/sync")
+            {
+                Content = JsonContent.Create(body)
+            };
+            first.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var firstResponse = await client.SendAsync(first);
+            Assert.AreEqual(HttpStatusCode.OK, firstResponse.StatusCode);
+            using var firstJson = JsonDocument.Parse(await firstResponse.Content.ReadAsStringAsync());
+            Assert.AreEqual(1, firstJson.RootElement.GetProperty("created").GetInt32());
+
+            using var second = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/printers/sync")
+            {
+                Content = JsonContent.Create(body)
+            };
+            second.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var secondResponse = await client.SendAsync(second);
+            Assert.AreEqual(HttpStatusCode.OK, secondResponse.StatusCode);
+            using var secondJson = JsonDocument.Parse(await secondResponse.Content.ReadAsStringAsync());
+            Assert.AreEqual(1, secondJson.RootElement.GetProperty("updated").GetInt32());
+
+            await using var verifyDb = await OpenDbAsync();
+            var discovery = await verifyDb.PrinterDiscoveries.SingleAsync(x =>
+                x.OrganizationId == organizationId &&
+                x.AgentId == agentId &&
+                x.SystemIdentifier == "stable-printer-01");
+            Assert.IsTrue(discovery.Available);
+            Assert.IsTrue(discovery.IsDefault);
+            Assert.IsTrue(discovery.SupportsColor);
+            Assert.IsTrue(discovery.SupportsDuplex);
+            CollectionAssert.AreEqual(new[] { "A4", "Letter" }, JsonSerializer.Deserialize<string[]>(discovery.PaperSizesJson!));
+            CollectionAssert.AreEqual(new[] { "pdf", "color" }, JsonSerializer.Deserialize<string[]>(discovery.CapabilitiesJson!));
+            Assert.AreEqual(0, await verifyDb.Printers.CountAsync(x =>
+                x.OrganizationId == organizationId && x.AgentId == agentId));
+
+            using var removal = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/printers/sync")
+            {
+                Content = JsonContent.Create(new { printers = Array.Empty<object>() })
+            };
+            removal.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var removalResponse = await client.SendAsync(removal);
+            Assert.AreEqual(HttpStatusCode.OK, removalResponse.StatusCode);
+            await using (var afterRemoval = await OpenDbAsync())
+                Assert.IsFalse((await afterRemoval.PrinterDiscoveries.SingleAsync(x => x.Id == discovery.Id)).Available);
+
+            using var reappear = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/printers/sync")
+            {
+                Content = JsonContent.Create(body)
+            };
+            reappear.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var reappearResponse = await client.SendAsync(reappear);
+            Assert.AreEqual(HttpStatusCode.OK, reappearResponse.StatusCode);
+            await using var afterReappear = await OpenDbAsync();
+            Assert.IsTrue((await afterReappear.PrinterDiscoveries.SingleAsync(x => x.Id == discovery.Id)).Available);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printer_discovery WHERE \"OrganizationId\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"OrganizationId\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task EventReplay_DifferentLeaseReturnsIdempotencyConflict()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var printerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+        var attemptId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Replay Org", $"replay-{Guid.NewGuid():N}");
+            var user = new User(userId, $"replay-{Guid.NewGuid():N}@example.invalid",
+                $"REPLAY-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Replay User");
+            var agent = new Agent(agentId, organizationId, "Replay Agent", $"machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            var printer = new Printer(printerId, organizationId, "Replay Printer", null, agentId, $"printer-{Guid.NewGuid():N}");
+            printer.Approve(agentId, DateTimeOffset.UtcNow);
+            var document = new Document(documentId, organizationId, userId, "replay.pdf",
+                $"replay/{Guid.NewGuid():N}.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
+            document.Accept(1);
+            var job = new PrintJob(jobId, organizationId, documentId, printerId, userId,
+                $"replay-{Guid.NewGuid():N}", 1, "A4", "Portrait", "Mono", "None", 50, DateTimeOffset.UtcNow.AddHours(1));
+            job.Claim(leaseId, attemptId, agentId, DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow);
+            db.Organizations.Add(organization);
+            db.Users.Add(user);
+            db.Agents.Add(agent);
+            db.Printers.Add(printer);
+            db.Documents.Add(document);
+            db.PrintJobs.Add(job);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            var correlationId = "replay-" + Guid.NewGuid().ToString("N");
+            using var first = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/events")
+            {
+                Content = JsonContent.Create(new { attemptId, status = "DOWNLOADING", correlationId })
+            };
+            first.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            first.Headers.TryAddWithoutValidation("X-Lease-Id", leaseId.ToString());
+            using var firstResponse = await client.SendAsync(first);
+            Assert.AreEqual(HttpStatusCode.NoContent, firstResponse.StatusCode);
+
+            using var replay = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/events")
+            {
+                Content = JsonContent.Create(new { attemptId, status = "DOWNLOADING", correlationId })
+            };
+            replay.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            replay.Headers.TryAddWithoutValidation("X-Lease-Id", leaseId.ToString());
+            using var replayResponse = await client.SendAsync(replay);
+            Assert.AreEqual(HttpStatusCode.OK, replayResponse.StatusCode);
+
+            using var conflict = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/events")
+            {
+                Content = JsonContent.Create(new { attemptId, status = "PREPARED", correlationId })
+            };
+            conflict.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            conflict.Headers.TryAddWithoutValidation("X-Lease-Id", Guid.NewGuid().ToString());
+            using var conflictResponse = await client.SendAsync(conflict);
+            Assert.AreEqual(HttpStatusCode.Conflict, conflictResponse.StatusCode);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM print_jobs WHERE \"Id\" = {jobId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM documents WHERE \"Id\" = {documentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printers WHERE \"Id\" = {printerId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"OrganizationId\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM users WHERE \"Id\" = {userId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task AgentCompletion_ValidatesAttemptAndReplaysIdempotently()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var printerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+        var attemptId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Completion Org", $"completion-{Guid.NewGuid():N}");
+            var user = new User(userId, $"completion-{Guid.NewGuid():N}@example.invalid",
+                $"COMPLETION-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Completion User");
+            var agent = new Agent(agentId, organizationId, "Completion Agent", $"machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            var printer = new Printer(printerId, organizationId, "Completion Printer", null, agentId, $"printer-{Guid.NewGuid():N}");
+            printer.Approve(agentId, DateTimeOffset.UtcNow);
+            var document = new Document(documentId, organizationId, userId, "completion.pdf",
+                $"completion/{Guid.NewGuid():N}.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
+            document.Accept(1);
+            var job = new PrintJob(jobId, organizationId, documentId, printerId, userId,
+                $"completion-{Guid.NewGuid():N}", 1, "A4", "Portrait", "Mono", "None", 50, DateTimeOffset.UtcNow.AddHours(1));
+            job.Claim(leaseId, attemptId, agentId, DateTimeOffset.UtcNow.AddMinutes(10), DateTimeOffset.UtcNow);
+            job.TransitionTo(DirectPrintCloud.Domain.Enums.PrintJobStatus.Downloading, DateTimeOffset.UtcNow);
+            job.TransitionTo(DirectPrintCloud.Domain.Enums.PrintJobStatus.Prepared, DateTimeOffset.UtcNow);
+            job.TransitionTo(DirectPrintCloud.Domain.Enums.PrintJobStatus.Submitting, DateTimeOffset.UtcNow);
+            job.TransitionTo(DirectPrintCloud.Domain.Enums.PrintJobStatus.SubmittedToSpooler, DateTimeOffset.UtcNow);
+            db.Organizations.Add(organization);
+            db.Users.Add(user);
+            db.Agents.Add(agent);
+            db.Printers.Add(printer);
+            db.Documents.Add(document);
+            db.PrintJobs.Add(job);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            using var completion = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/complete")
+            {
+                Content = JsonContent.Create(new { attemptId })
+            };
+            completion.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            completion.Headers.TryAddWithoutValidation("X-Lease-Id", leaseId.ToString());
+            completion.Headers.TryAddWithoutValidation("X-Correlation-Id", "completion-replay");
+            using var firstResponse = await client.SendAsync(completion);
+            Assert.AreEqual(HttpStatusCode.NoContent, firstResponse.StatusCode);
+
+            using var replay = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/complete")
+            {
+                Content = JsonContent.Create(new { attemptId })
+            };
+            replay.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            replay.Headers.TryAddWithoutValidation("X-Lease-Id", leaseId.ToString());
+            replay.Headers.TryAddWithoutValidation("X-Correlation-Id", "completion-replay");
+            using var replayResponse = await client.SendAsync(replay);
+            Assert.AreEqual(HttpStatusCode.OK, replayResponse.StatusCode);
+
+            using var wrongAttempt = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/complete")
+            {
+                Content = JsonContent.Create(new { attemptId = Guid.NewGuid() })
+            };
+            wrongAttempt.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            wrongAttempt.Headers.TryAddWithoutValidation("X-Lease-Id", leaseId.ToString());
+            using var wrongAttemptResponse = await client.SendAsync(wrongAttempt);
+            Assert.AreEqual(HttpStatusCode.Conflict, wrongAttemptResponse.StatusCode);
+
+            await using var verifyDb = await OpenDbAsync();
+            Assert.AreEqual(1, await verifyDb.PrintJobEvents.CountAsync(x =>
+                x.PrintJobId == jobId
+                && x.NewStatus == DirectPrintCloud.Domain.Enums.PrintJobStatus.SpoolerCompleted
+                && x.AttemptId == attemptId));
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM print_jobs WHERE \"Id\" = {jobId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM documents WHERE \"Id\" = {documentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printers WHERE \"Id\" = {printerId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" = {agentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM users WHERE \"Id\" = {userId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task AgentEventsAndCompletion_RejectStaleAttemptAfterSafeReclaim()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var printerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var oldLeaseId = Guid.NewGuid();
+        var oldAttemptId = Guid.NewGuid();
+        var currentLeaseId = Guid.NewGuid();
+        var currentAttemptId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Attempt Org", $"attempt-{Guid.NewGuid():N}");
+            var user = new User(userId, $"attempt-{Guid.NewGuid():N}@example.invalid",
+                $"ATTEMPT-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Attempt User");
+            var agent = new Agent(agentId, organizationId, "Attempt Agent", $"machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            var printer = new Printer(printerId, organizationId, "Attempt Printer", null, agentId, $"printer-{Guid.NewGuid():N}");
+            printer.Approve(agentId, DateTimeOffset.UtcNow);
+            var document = new Document(documentId, organizationId, userId, "attempt.pdf",
+                $"attempt/{Guid.NewGuid():N}.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
+            document.Accept(1);
+            var now = DateTimeOffset.UtcNow;
+            var job = new PrintJob(jobId, organizationId, documentId, printerId, userId,
+                $"attempt-{Guid.NewGuid():N}", 1, "A4", "Portrait", "Mono", "None", 50, now.AddHours(1));
+            job.Claim(oldLeaseId, oldAttemptId, agentId, now.AddMinutes(10), now);
+            Assert.IsTrue(job.RequeueAfterSafeLeaseExpiry(now.AddMinutes(11)));
+            job.Claim(currentLeaseId, currentAttemptId, agentId, now.AddMinutes(20), now.AddMinutes(11));
+            db.Organizations.Add(organization);
+            db.Users.Add(user);
+            db.Agents.Add(agent);
+            db.Printers.Add(printer);
+            db.Documents.Add(document);
+            db.PrintJobs.Add(job);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            using var staleEvent = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/events")
+            {
+                Content = JsonContent.Create(new { attemptId = oldAttemptId, status = "DOWNLOADING", correlationId = "stale-attempt" })
+            };
+            staleEvent.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            staleEvent.Headers.TryAddWithoutValidation("X-Lease-Id", oldLeaseId.ToString());
+            using var staleEventResponse = await client.SendAsync(staleEvent);
+            Assert.AreEqual(HttpStatusCode.Conflict, staleEventResponse.StatusCode);
+
+            using var staleCompletion = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/complete")
+            {
+                Content = JsonContent.Create(new { attemptId = oldAttemptId })
+            };
+            staleCompletion.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            staleCompletion.Headers.TryAddWithoutValidation("X-Lease-Id", oldLeaseId.ToString());
+            using var staleCompletionResponse = await client.SendAsync(staleCompletion);
+            Assert.AreEqual(HttpStatusCode.Conflict, staleCompletionResponse.StatusCode);
+
+            await using var verifyDb = await OpenDbAsync();
+            var current = await verifyDb.PrintJobs.SingleAsync(x => x.Id == jobId);
+            Assert.AreEqual(currentAttemptId, current.ActiveAttemptId);
+            Assert.AreEqual(0, await verifyDb.PrintJobEvents.CountAsync(x => x.PrintJobId == jobId && x.AttemptId == oldAttemptId));
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM print_jobs WHERE \"Id\" = {jobId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM documents WHERE \"Id\" = {documentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printers WHERE \"Id\" = {printerId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" = {agentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM users WHERE \"Id\" = {userId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task StaleLease_RejectsRenewDownloadEventAndComplete()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var printerId = Guid.NewGuid();
+        var documentId = Guid.NewGuid();
+        var jobId = Guid.NewGuid();
+        var userId = Guid.NewGuid();
+        var attemptId = Guid.NewGuid();
+        var leaseId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Lease Org", $"lease-{Guid.NewGuid():N}");
+            var user = new User(userId, $"lease-{Guid.NewGuid():N}@example.invalid",
+                $"LEASE-{Guid.NewGuid():N}@EXAMPLE.INVALID", "test-hash", "Lease User");
+            db.Users.Add(user);
+            var agent = new Agent(agentId, organizationId, "Lease Agent", $"machine-{Guid.NewGuid():N}", CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            var printer = new Printer(printerId, organizationId, "Lease Printer", null, agentId, $"printer-{Guid.NewGuid():N}");
+            printer.Approve(agentId, DateTimeOffset.UtcNow);
+            var document = new Document(documentId, organizationId, user.Id, "lease.pdf", $"lease/{Guid.NewGuid():N}.pdf", "application/pdf", 10, "0".PadRight(64, '0'), 1);
+            document.Accept(1);
+            var job = new PrintJob(jobId, organizationId, documentId, printerId, user.Id, $"lease-{Guid.NewGuid():N}",
+                1, "A4", "Portrait", "Mono", "None", 50, DateTimeOffset.UtcNow.AddHours(1));
+            job.Claim(leaseId, attemptId, agentId, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow);
+            db.Organizations.Add(organization);
+            db.Agents.Add(agent);
+            db.Printers.Add(printer);
+            db.Documents.Add(document);
+            db.PrintJobs.Add(job);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+            var wrongLease = Guid.NewGuid();
+            var requests = new[]
+            {
+                new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/renew")
+                {
+                    Content = JsonContent.Create(new { leaseId = wrongLease, attemptId })
+                },
+                new HttpRequestMessage(HttpMethod.Get, $"/api/v1/agent/jobs/{jobId}/document"),
+                new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/events")
+                {
+                    Content = JsonContent.Create(new { attemptId, status = "DOWNLOADING", correlationId = "expired-event" })
+                },
+                new HttpRequestMessage(HttpMethod.Post, $"/api/v1/agent/jobs/{jobId}/complete")
+                {
+                    Content = JsonContent.Create(new { attemptId })
+                }
+            };
+            foreach (var request in requests)
+            {
+                request.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+                request.Headers.TryAddWithoutValidation("X-Lease-Id", wrongLease.ToString());
+                request.Headers.TryAddWithoutValidation("X-Attempt-Id", attemptId.ToString());
+                using var response = await client.SendAsync(request);
+                Assert.AreEqual(HttpStatusCode.Conflict, response.StatusCode);
+            }
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM print_jobs WHERE \"Id\" = {jobId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM documents WHERE \"Id\" = {documentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM printers WHERE \"Id\" = {printerId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" = {agentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM users WHERE \"Id\" = {userId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task AgentIdentityAndCredentialRotation_WorkOverAuthenticatedPollingContract()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var organizationId = Guid.NewGuid();
+        var agentId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var organization = new Organization(organizationId, "Agent Lifecycle Org", $"agent-life-{Guid.NewGuid():N}");
+            var agent = new Agent(agentId, organizationId, "Lifecycle Agent", $"machine-{Guid.NewGuid():N}",
+                CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            db.Organizations.Add(organization);
+            db.Agents.Add(agent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            var client = CreateClient(factory);
+
+            using var identityRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/agent/identity");
+            identityRequest.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var identityResponse = await client.SendAsync(identityRequest);
+            Assert.AreEqual(HttpStatusCode.OK, identityResponse.StatusCode);
+            using var identity = JsonDocument.Parse(await identityResponse.Content.ReadAsStringAsync());
+            Assert.AreEqual(agentId, identity.RootElement.GetProperty("agentId").GetGuid());
+            Assert.AreEqual(organizationId, identity.RootElement.GetProperty("organizationId").GetGuid());
+
+            using var rotateRequest = new HttpRequestMessage(HttpMethod.Post, "/api/v1/agent/credentials/rotate");
+            rotateRequest.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var rotateResponse = await client.SendAsync(rotateRequest);
+            Assert.AreEqual(HttpStatusCode.OK, rotateResponse.StatusCode);
+            using var rotated = JsonDocument.Parse(await rotateResponse.Content.ReadAsStringAsync());
+            var newCredential = rotated.RootElement.GetProperty("credential").GetString();
+            Assert.IsFalse(string.IsNullOrWhiteSpace(newCredential));
+
+            using var oldRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/agent/identity");
+            oldRequest.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var oldResponse = await client.SendAsync(oldRequest);
+            Assert.AreEqual(HttpStatusCode.Unauthorized, oldResponse.StatusCode);
+
+            using var newRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/agent/identity");
+            newRequest.Headers.TryAddWithoutValidation("X-Agent-Credential", newCredential);
+            using var newResponse = await client.SendAsync(newRequest);
+            Assert.AreEqual(HttpStatusCode.OK, newResponse.StatusCode);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" = {agentId}");
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM organizations WHERE \"Id\" = {organizationId}");
+        }
+    }
+
+    [TestMethod]
+    public async Task AdminDisableAgent_RejectsCredentialImmediately()
+    {
+        await using var factory = new AuthenticationFactory(ConnectionString());
+        var session = await CreateSessionAsync(factory);
+        var organizationId = session.OrganizationId;
+        var agentId = Guid.NewGuid();
+        var credential = CryptoHelper.RandomToken();
+        await using (var db = await OpenDbAsync())
+        {
+            var agent = new Agent(agentId, organizationId, "Disabled Agent", $"machine-{Guid.NewGuid():N}",
+                CryptoHelper.Sha256Hex(credential));
+            agent.Approve();
+            db.Agents.Add(agent);
+            await db.SaveChangesAsync();
+        }
+
+        try
+        {
+            using var disableResponse = await SendBearerRequestAsync(
+                factory, HttpMethod.Post, $"/api/v1/agents/{agentId}/disable",
+                session.AccessToken, organizationId.ToString());
+            Assert.AreEqual(HttpStatusCode.OK, disableResponse.StatusCode);
+
+            var client = CreateClient(factory);
+            using var identityRequest = new HttpRequestMessage(HttpMethod.Get, "/api/v1/agent/identity");
+            identityRequest.Headers.TryAddWithoutValidation("X-Agent-Credential", credential);
+            using var identityResponse = await client.SendAsync(identityRequest);
+            Assert.AreEqual(HttpStatusCode.Unauthorized, identityResponse.StatusCode);
+        }
+        finally
+        {
+            await using var db = await OpenDbAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"DELETE FROM agents WHERE \"Id\" = {agentId}");
         }
     }
 
