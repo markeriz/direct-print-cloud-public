@@ -37,10 +37,13 @@ $temporaryNetworkServiceRules = [System.Collections.Generic.List[object]]::new()
 $serviceProcessIds = [System.Collections.Generic.List[int]]::new()
 $startedUtc = [DateTime]::UtcNow
 $failure = $null
+$stage = 'Validate acceptance inputs'
 
 $evidence = [ordered]@{
     schemaVersion = 1
     status = 'InProgress'
+    testRoot = $root
+    serviceNames = @($serviceName, $unauthorizedServiceName)
     sourceCommit = $env:GITHUB_SHA
     packageId = 'DirectPrintCloud.WindowsCredentialStore'
     packageVersion = '1.0.0'
@@ -56,6 +59,7 @@ $evidence = [ordered]@{
         serviceRestartRead = 'NotStarted'
         ciphertextAtRest = 'NotStarted'
     }
+    harnessAclReadback = [ordered]@{}
     aclReadback = [ordered]@{}
     unauthorizedIdentity = [ordered]@{
         identity = 'NT AUTHORITY\NETWORK SERVICE'
@@ -68,7 +72,7 @@ $evidence = [ordered]@{
         serviceRemoved = $false
         unauthorizedServiceRemoved = $false
         temporaryAclRulesRemoved = $false
-        temporaryFilesAbsentBeforeRootRemoval = $false
+        temporaryFilesAbsentBeforeRootRemoval = $true
         managedArtifactsBeforeRootRemoval = @()
         testRootRemoved = $false
         probeDirectoryRemoved = $false
@@ -343,7 +347,7 @@ function Remove-TemporaryNetworkServiceRules {
             Set-Acl -LiteralPath $entry.path -AclObject $acl
         }
         catch {
-            $evidence.cleanup.errors.Add("ACL restore failed for a test-only path ($($_.Exception.GetType().Name)).")
+            $evidence.cleanup.errors.Add("ACL restore failed for a test-only path ($($_.Exception.GetType().Name)): $($_.Exception.Message)")
         }
     }
     $temporaryNetworkServiceRules.Clear()
@@ -360,7 +364,7 @@ function New-Service {
         throw "Refusing to alter an existing service named $Name."
     }
     $binaryPath = New-ServiceBinaryPath -Arguments $Arguments
-    Invoke-Sc create $Name 'binPath=' $binaryPath 'start=' 'demand' 'obj=' $ServiceAccount 'password=' ''
+    Invoke-Sc create $Name 'binPath=' $binaryPath 'start=' 'demand' 'obj=' $ServiceAccount
     $knownServices.Add($Name)
 }
 
@@ -486,11 +490,10 @@ try {
         throw 'Native acceptance requires the hosted runner administrator token.'
     }
 
+    $stage = 'Prepare isolated root and protected probe ACLs'
     New-Item -ItemType Directory -Path $root | Out-Null
     New-Item -ItemType Directory -Path $evidenceDirectory | Out-Null
     New-Item -ItemType Directory -Path $serviceProbeDirectory | Out-Null
-    Copy-Item -Path (Join-Path $ProbeDirectory '*') -Destination $serviceProbeDirectory -Recurse -Force
-    New-Item -ItemType File -Path $resultPath | Out-Null
     $icaclsRoot = @(
         '*S-1-5-18:(OI)(CI)(F)',
         '*S-1-5-32-544:(OI)(CI)(F)',
@@ -506,7 +509,7 @@ try {
         '*S-1-5-32-544:(OI)(CI)(F)',
         '*S-1-5-19:(OI)(CI)(M)'
     )
-    & icacls.exe $evidenceDirectory /inheritance:r /grant:r @icaclsEvidence /T /C | Out-Null
+    & icacls.exe $evidenceDirectory /inheritance:r /grant:r @icaclsEvidence | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to protect native acceptance evidence directory (icacls exit $LASTEXITCODE)."
     }
@@ -516,11 +519,19 @@ try {
         '*S-1-5-19:(OI)(CI)(RX)',
         '*S-1-5-20:(OI)(CI)(RX)'
     )
-    & icacls.exe $serviceProbeDirectory /inheritance:r /grant:r @icaclsProbe /T /C | Out-Null
+    & icacls.exe $serviceProbeDirectory /inheritance:r /grant:r @icaclsProbe | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "Failed to protect the copied service probe (icacls exit $LASTEXITCODE)."
     }
 
+    Copy-Item -Path (Join-Path $ProbeDirectory '*') -Destination $serviceProbeDirectory -Recurse -Force
+    New-Item -ItemType File -Path $resultPath | Out-Null
+    $evidence.harnessAclReadback.evidenceDirectory = Get-AclEvidence -Path $evidenceDirectory
+    $evidence.harnessAclReadback.serviceResultFile = Get-AclEvidence -Path $resultPath
+    $evidence.harnessAclReadback.serviceProbeDirectory = Get-AclEvidence -Path $serviceProbeDirectory
+    $evidence.harnessAclReadback.serviceProbeExecutable = Get-AclEvidence -Path $probePath
+
+    $stage = 'Create and start LocalService persistence probe'
     $serviceArguments = @(
         'native',
         $serviceName,
@@ -553,6 +564,7 @@ try {
     }
     $evidence.dpapi.firstStartWriteRead = 'Passed under actual LocalService SID; LocalMachine DPAPI round-trip and protected backup readback passed'
 
+    $stage = 'Restart LocalService and verify persisted credential'
     $restartResult = Start-AcceptanceService -Name $serviceName -ResultFile $resultPath -WaitForTemporary $false
     if ($restartResult.operation -ne 'service-restart-readback') {
         throw 'The second LocalService startup did not execute the restart readback path.'
@@ -567,6 +579,7 @@ try {
     $evidence.aclReadback.lockFileAfterRestart = Assert-PackageAcl -Path (Join-Path $dataDirectory 'credential.lock') -IsDirectory $false -ServiceRights $fileRights
     $evidence.aclReadback.credentialFileAfterRestart = Assert-PackageAcl -Path (Join-Path $dataDirectory 'credential.bin') -IsDirectory $false -ServiceRights $fileRights
 
+    $stage = 'Verify NetworkService credential-file denial'
     $unauthorizedResultPath = Join-Path $evidenceDirectory 'unauthorized-result.json'
     New-Item -ItemType File -Path $unauthorizedResultPath | Out-Null
     Add-TemporaryDirectoryRule -Path $storeParent -Sid $networkServiceSid -Rights ([System.Security.AccessControl.FileSystemRights]::ReadAndExecute)
@@ -615,17 +628,32 @@ try {
 catch {
     $failure = $_
     $evidence.status = 'Failed'
+    $evidence.failureStage = $stage
     $evidence.failureType = $_.Exception.GetType().Name
+    $evidence.failureMessage = $_.Exception.Message
+    foreach ($name in @($serviceName, $unauthorizedServiceName)) {
+        try {
+            $snapshot = Get-ServiceSnapshot -Name $name
+            if ($snapshot.state -ne 'ABSENT') {
+                $evidence.services.Add($snapshot)
+            }
+        }
+        catch {
+            $evidence.cleanup.errors.Add("Failure service snapshot failed for $name ($($_.Exception.GetType().Name)): $($_.Exception.Message)")
+        }
+    }
 }
 finally {
     Remove-TemporaryNetworkServiceRules
+    $evidence.cleanup.temporaryAclRulesRemoved = $temporaryNetworkServiceRules.Count -eq 0 -and
+        $evidence.cleanup.errors.Count -eq 0
     for ($index = $knownServices.Count - 1; $index -ge 0; $index--) {
         $name = $knownServices[$index]
         try {
             Stop-And-DeleteService -Name $name
         }
         catch {
-            $evidence.cleanup.errors.Add("Service cleanup failed for $name ($($_.Exception.GetType().Name)).")
+            $evidence.cleanup.errors.Add("Service cleanup failed for $name ($($_.Exception.GetType().Name)): $($_.Exception.Message)")
         }
     }
 
@@ -649,11 +677,16 @@ finally {
 
     if ($allServicesAbsent -and (Test-Path -LiteralPath $root)) {
         try {
+            $runnerSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            & icacls.exe $root /grant "*${runnerSid}:(OI)(CI)(F)" /T /C | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed to grant the test runner cleanup access (icacls exit $LASTEXITCODE)."
+            }
             Remove-Item -LiteralPath $root -Recurse -Force
             $evidence.cleanup.testRootRemoved = -not (Test-Path -LiteralPath $root)
         }
         catch {
-            $evidence.cleanup.errors.Add("Test root cleanup failed ($($_.Exception.GetType().Name)).")
+            $evidence.cleanup.errors.Add("Test root cleanup failed for $root ($($_.Exception.GetType().Name)): $($_.Exception.Message)")
         }
     }
     elseif (Test-Path -LiteralPath $root) {
@@ -666,7 +699,7 @@ finally {
             $evidence.cleanup.probeDirectoryRemoved = -not (Test-Path -LiteralPath $probeFullPath)
         }
         catch {
-            $evidence.cleanup.errors.Add("Probe directory cleanup failed ($($_.Exception.GetType().Name)).")
+            $evidence.cleanup.errors.Add("Probe directory cleanup failed for $probeFullPath ($($_.Exception.GetType().Name)): $($_.Exception.Message)")
         }
     }
     else {
