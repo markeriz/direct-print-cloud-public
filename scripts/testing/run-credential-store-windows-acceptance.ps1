@@ -619,7 +619,8 @@ catch {
 }
 finally {
     Remove-TemporaryNetworkServiceRules
-    foreach ($name in @($knownServices | Select-Object -Reverse)) {
+    for ($index = $knownServices.Count - 1; $index -ge 0; $index--) {
+        $name = $knownServices[$index]
         try {
             Stop-And-DeleteService -Name $name
         }
