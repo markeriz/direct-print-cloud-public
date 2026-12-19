@@ -13,6 +13,24 @@ public sealed class WindowsCredentialFileStoreTests
     private static readonly SecurityIdentifier LocalServiceSid = new(WellKnownSidType.LocalServiceSid, null);
     private static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
     private static readonly SecurityIdentifier AdministratorsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly FileSystemRights ParentDirectoryRights =
+        FileSystemRights.ReadAndExecute | FileSystemRights.CreateDirectories | FileSystemRights.Synchronize;
+    private static readonly FileSystemRights CredentialDirectoryRights =
+        FileSystemRights.ReadAndExecute
+        | FileSystemRights.CreateFiles
+        | FileSystemRights.DeleteSubdirectoriesAndFiles
+        | FileSystemRights.Synchronize;
+    private static readonly FileSystemRights CredentialFileRights =
+        FileSystemRights.ReadData
+        | FileSystemRights.WriteData
+        | FileSystemRights.AppendData
+        | FileSystemRights.ReadAttributes
+        | FileSystemRights.WriteAttributes
+        | FileSystemRights.ReadExtendedAttributes
+        | FileSystemRights.WriteExtendedAttributes
+        | FileSystemRights.ReadPermissions
+        | FileSystemRights.Delete
+        | FileSystemRights.Synchronize;
 
     [TestMethod]
     public async Task StoreUsesMachineDpapiAndExactLeastPrivilegeAcl()
@@ -30,12 +48,15 @@ public sealed class WindowsCredentialFileStoreTests
                 CollectionAssert.AreEqual(secret, restored);
                 CryptographicOperations.ZeroMemory(restored);
                 session.VerifyFileSecurity("credential.bin");
+                session.VerifyFileSecurity("credential.lock");
             }
 
             var encrypted = await File.ReadAllBytesAsync(Path.Combine(root, "Store", "Agent", "credential.bin"));
             Assert.IsFalse(Encoding.UTF8.GetString(encrypted).Contains("credential-payload-test", StringComparison.Ordinal));
-            AssertAcl(Path.Combine(root, "Store", "Agent"), isDirectory: true);
-            AssertAcl(Path.Combine(root, "Store", "Agent", "credential.bin"), isDirectory: false);
+            AssertAcl(Path.Combine(root, "Store"), isDirectory: true, ParentDirectoryRights);
+            AssertAcl(Path.Combine(root, "Store", "Agent"), isDirectory: true, CredentialDirectoryRights);
+            AssertAcl(Path.Combine(root, "Store", "Agent", "credential.bin"), isDirectory: false, CredentialFileRights);
+            AssertAcl(Path.Combine(root, "Store", "Agent", "credential.lock"), isDirectory: false, CredentialFileRights);
         }
         finally
         {
@@ -278,6 +299,132 @@ public sealed class WindowsCredentialFileStoreTests
             CollectionAssert.AreEqual(oldValue, restored);
             CryptographicOperations.ZeroMemory(restored);
             Assert.IsFalse(recoverySession.IsIndeterminate());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task ExistingInsecureParentFailsClosedWithoutRepairingItsAcl()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var parentPath = Path.Combine(root, "Store");
+            Directory.CreateDirectory(parentPath);
+            var security = new DirectoryInfo(parentPath).GetAccessControl(
+                AccessControlSections.Owner | AccessControlSections.Access);
+            var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+            security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+            security.AddAccessRule(new FileSystemAccessRule(
+                usersSid,
+                FileSystemRights.Modify,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit,
+                PropagationFlags.None,
+                AccessControlType.Allow));
+            new DirectoryInfo(parentPath).SetAccessControl(security);
+            var originalSddl = new DirectoryInfo(parentPath)
+                .GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+
+            try
+            {
+                await using var unexpectedSession = await CreateStore(root).OpenSessionAsync();
+                Assert.Fail("An existing insecure parent directory must be rejected.");
+            }
+            catch (WindowsCredentialStoreAclException)
+            {
+            }
+
+            var finalSddl = new DirectoryInfo(parentPath)
+                .GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
+                .GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
+            Assert.AreEqual(originalSddl, finalSddl);
+            Assert.IsFalse(Directory.Exists(Path.Combine(parentPath, "Agent")));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task TemporaryBackupAndLockFilesUseExactProtectedAcl()
+    {
+        var root = CreateRoot();
+        string? temporaryName = null;
+        try
+        {
+            var dataDirectory = Path.Combine(root, "Store", "Agent");
+            var store = CreateStore(root, point =>
+            {
+                if (point == WindowsCredentialStoreFaultPoint.BeforeReplace)
+                {
+                    var temporaryPath = Directory.EnumerateFiles(dataDirectory, "credential.*.tmp").Single();
+                    temporaryName = Path.GetFileName(temporaryPath);
+                    AssertAcl(temporaryPath, isDirectory: false, CredentialFileRights);
+                }
+            });
+            await using var session = await store.OpenSessionAsync();
+            await session.CreateAsync("credential.bin", Encoding.UTF8.GetBytes("previous"));
+            session.VerifyFileSecurity("credential.lock");
+            var backupName = await session.ReplaceAsync(
+                "credential.bin",
+                Encoding.UTF8.GetBytes("replacement"),
+                preserveBackup: true);
+
+            Assert.IsNotNull(temporaryName);
+            Assert.IsNotNull(backupName);
+            Assert.IsFalse(File.Exists(Path.Combine(dataDirectory, temporaryName)));
+            session.VerifyFileSecurity("credential.bin");
+            session.VerifyFileSecurity("credential.lock");
+            session.VerifyFileSecurity(backupName);
+            AssertAcl(Path.Combine(dataDirectory, backupName), isDirectory: false, CredentialFileRights);
+            AssertAcl(Path.Combine(dataDirectory, "credential.bin"), isDirectory: false, CredentialFileRights);
+            AssertAcl(Path.Combine(dataDirectory, "credential.lock"), isDirectory: false, CredentialFileRights);
+
+            await session.DeleteAsync(backupName);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task CorruptProtectedPayloadFailsClosedAndIsNotRepaired()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var store = CreateStore(root);
+            var path = Path.Combine(root, "Store", "Agent", "credential.bin");
+            await using var session = await store.OpenSessionAsync();
+            await session.CreateAsync("credential.bin", Encoding.UTF8.GetBytes("valid-before-corruption"));
+            var corrupted = Enumerable.Range(0, 64).Select(value => (byte)value).ToArray();
+            await File.WriteAllBytesAsync(path, corrupted);
+
+            try
+            {
+                await session.ReadAsync("credential.bin");
+                Assert.Fail("Invalid DPAPI data must not be returned as credential plaintext.");
+            }
+            catch (WindowsCredentialStoreProtectionException)
+            {
+            }
+
+            try
+            {
+                await session.RecoverAtomicWriteAsync("credential.bin");
+                Assert.Fail("Corrupt committed data without a valid recovery artifact must fail closed.");
+            }
+            catch (WindowsCredentialStoreRecoveryRequiredException)
+            {
+            }
+
+            CollectionAssert.AreEqual(corrupted, await File.ReadAllBytesAsync(path));
         }
         finally
         {
@@ -702,7 +849,7 @@ public sealed class WindowsCredentialFileStoreTests
         return root;
     }
 
-    private static void AssertAcl(string path, bool isDirectory)
+    private static void AssertAcl(string path, bool isDirectory, FileSystemRights serviceRights)
     {
         FileSystemSecurity security = isDirectory
             ? new DirectoryInfo(path).GetAccessControl(AccessControlSections.Owner | AccessControlSections.Access)
@@ -711,13 +858,19 @@ public sealed class WindowsCredentialFileStoreTests
             .Cast<FileSystemAccessRule>()
             .ToArray();
         var expectedSids = new[] { LocalServiceSid, SystemSid, AdministratorsSid };
+        var expectedInheritance = isDirectory
+            ? InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit
+            : InheritanceFlags.None;
         Assert.IsTrue(security.AreAccessRulesProtected);
         Assert.AreEqual(3, rules.Length);
         foreach (var sid in expectedSids)
         {
-            Assert.AreEqual(1, rules.Count(rule => rule.IdentityReference.Equals(sid)
-                && rule.AccessControlType == AccessControlType.Allow
-                && !rule.IsInherited));
+            var rule = rules.Single(rule => rule.IdentityReference.Equals(sid));
+            Assert.AreEqual(AccessControlType.Allow, rule.AccessControlType);
+            Assert.IsFalse(rule.IsInherited);
+            Assert.AreEqual(expectedInheritance, rule.InheritanceFlags);
+            Assert.AreEqual(PropagationFlags.None, rule.PropagationFlags);
+            Assert.AreEqual(sid.Equals(LocalServiceSid) ? serviceRights : FileSystemRights.FullControl, rule.FileSystemRights);
         }
 
         Assert.IsTrue(rules.All(rule => expectedSids.Any(sid => sid.Equals(rule.IdentityReference))));
