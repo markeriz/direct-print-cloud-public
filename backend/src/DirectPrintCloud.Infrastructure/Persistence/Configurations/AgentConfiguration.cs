@@ -13,6 +13,7 @@ public sealed class AgentConfiguration : IEntityTypeConfiguration<Agent>
         builder.Property(x => x.Name).HasMaxLength(200).IsRequired();
         builder.Property(x => x.MachineIdentifier).HasMaxLength(500).IsRequired();
         builder.Property(x => x.CredentialHash).HasMaxLength(128).IsRequired();
+        builder.Property(x => x.AgentVersion).HasMaxLength(100);
         builder.HasIndex(x => new { x.OrganizationId, x.MachineIdentifier }).IsUnique();
         builder.HasOne(x => x.Organization).WithMany().HasForeignKey(x => x.OrganizationId).OnDelete(DeleteBehavior.Restrict);
     }

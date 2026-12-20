@@ -13,15 +13,35 @@ Production deployment must provide:
 - `DocumentStorage__RootPath`
 
 The API must run with HTTPS termination and a private document volume.
-Serve the administration UI and API on the same origin: the UI calls `/api/v1`,
-and the reverse proxy routes `/api/` to the API. Local Angular development uses
-`frontend/admin-web/proxy.conf.json` to forward `/api` to `http://localhost:5288`.
+Serve the administration UI and API on the same public origin. The production
+Angular bundle calls the relative path `/api/v1`; it has no configurable
+production API hostname. The web Nginx configuration routes `/api/` and
+`/health` to `backend-api:8080`, while the SPA remains at `/`. The backend must
+be reachable only on a private container/network interface, not directly from
+the public Internet.
 
-When TLS terminates at a reverse proxy, configure each trusted proxy IP using
-`ForwardedHeaders__KnownProxies__0` (and subsequent numeric indexes for
-additional proxies). The API honors `X-Forwarded-Proto` only from these known
-proxy addresses. Do not trust forwarded headers from arbitrary clients.
+Terminate TLS at the public ingress and route that same host to the web Nginx
+service. The ingress must overwrite (not append or trust a client-supplied)
+`X-Forwarded-Proto` with the actual public scheme. The web Nginx passes that
+value to the API. Configure
+`ForwardedHeaders__KnownProxies__0` with the literal address of the immediate
+trusted proxy seen by the API (the web Nginx container when using
+`deployment/nginx/admin.conf`; the outer proxy when it connects directly to the
+API). Add further numeric indexes only for additional explicitly trusted
+proxies. Do not trust forwarded headers from arbitrary clients. Keep the
+backend and web services on a private network and do not publish their
+individual ports.
+
+The local Docker Compose topology is development-only: its `reverse-proxy`
+routes `/api/` to `backend-api` and `/` to `web-frontend` on one origin at
+`http://localhost:8080`. Its API environment is `Development`; do not use that
+configuration as a production TLS/authentication deployment. Local Angular
+development is separate and uses `frontend/admin-web/proxy.conf.json` to
+forward `/api` to `http://localhost:5288`.
+
 Authentication and antiforgery cookies are always Secure outside Development.
+The refresh cookie is HttpOnly, SameSite=Strict, and scoped to `/api/v1/auth`;
+same-origin routing is required for the browser to send it to the API.
 
 The authentication API requires an antiforgery request token for registration,
 login, refresh, and logout. The administration UI obtains that token from
