@@ -59,6 +59,7 @@ public sealed class PrintersController(DirectPrintCloudDbContext db) : Controlle
     {
         var context = await ResolveContextAsync(1, cancellationToken);
         if (context is null) return Forbid();
+        if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Length > 200) return ValidationProblem();
         var printer = await db.Printers.SingleOrDefaultAsync(x => x.Id == printerId && x.OrganizationId == context.OrganizationId, cancellationToken);
         if (printer is null) return NotFound();
         if (!string.IsNullOrWhiteSpace(request.ExternalPrinterIdentifier) &&
@@ -66,7 +67,7 @@ public sealed class PrintersController(DirectPrintCloudDbContext db) : Controlle
             return Problem("Printer identity already exists.", statusCode: 409, title: "Conflict");
         if (request.AgentId.HasValue && !await db.Agents.AnyAsync(x => x.Id == request.AgentId && x.OrganizationId == context.OrganizationId, cancellationToken))
             return Problem("Agent was not found in this organization.", statusCode: 404, title: "Not found");
-        if (request.IsActive) printer.Approve(request.AgentId, DateTimeOffset.UtcNow); else printer.Disable(DateTimeOffset.UtcNow);
+        printer.UpdateConfiguration(request.Name, request.Description, request.AgentId, request.ExternalPrinterIdentifier, request.IsActive, DateTimeOffset.UtcNow);
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), context.OrganizationId, context.UserId, null, "printer.updated", "Printer", printer.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);
         return Ok(ToResponse(printer));

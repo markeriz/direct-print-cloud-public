@@ -83,12 +83,23 @@ public sealed class PrintJobsController(DirectPrintCloudDbContext db) : Controll
     {
         var context = await ResolveContextAsync(cancellationToken);
         if (context is null) return Forbid();
-        var job = await db.PrintJobs.SingleOrDefaultAsync(x => x.Id == jobId && x.OrganizationId == context.OrganizationId, cancellationToken);
-        if (job is null) return NotFound();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        var job = await db.PrintJobs.FromSqlInterpolated($"""
+            SELECT * FROM print_jobs
+            WHERE "Id" = {jobId} AND "OrganizationId" = {context.OrganizationId}
+            FOR UPDATE
+            """).FirstOrDefaultAsync(cancellationToken);
+        if (job is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return NotFound();
+        }
         var previous = job.Status;
         if (!job.Cancel(DateTimeOffset.UtcNow))
+        {
+            await transaction.RollbackAsync(cancellationToken);
             return Conflict(new { code = "CANCEL_NOT_ALLOWED", message = "The job is already in submission or a terminal state." });
+        }
         db.PrintJobEvents.Add(new PrintJobEvent(Guid.NewGuid(), job.Id, previous, job.Status, "JobCancelled", "User", context.UserId, HttpContext.TraceIdentifier, null));
         db.AuditEvents.Add(new AuditEvent(Guid.NewGuid(), context.OrganizationId, context.UserId, null, "print-job.cancelled", "PrintJob", job.Id, HttpContext.TraceIdentifier, null));
         await db.SaveChangesAsync(cancellationToken);

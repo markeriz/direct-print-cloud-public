@@ -26,6 +26,7 @@ public sealed class PrintJob
     public DateTimeOffset ExpiresAtUtc { get; private set; }
     public Guid? LeaseId { get; private set; }
     public DateTimeOffset? LeaseExpiresAtUtc { get; private set; }
+    public Guid? ActiveAttemptId { get; private set; }
     public Guid? AssignedAgentId { get; private set; }
     public Agent? AssignedAgent { get; private set; }
     public int AttemptCount { get; private set; }
@@ -91,10 +92,14 @@ public sealed class PrintJob
     }
 
     public bool Claim(Guid leaseId, Guid agentId, DateTimeOffset leaseExpiresAtUtc, DateTimeOffset now)
+        => Claim(leaseId, Guid.NewGuid(), agentId, leaseExpiresAtUtc, now);
+
+    public bool Claim(Guid leaseId, Guid attemptId, Guid agentId, DateTimeOffset leaseExpiresAtUtc, DateTimeOffset now)
     {
-        if (Status != PrintJobStatus.Queued) return false;
+        if (Status != PrintJobStatus.Queued || leaseId == Guid.Empty || attemptId == Guid.Empty || agentId == Guid.Empty) return false;
         Status = PrintJobStatus.Claimed;
         LeaseId = leaseId;
+        ActiveAttemptId = attemptId;
         LeaseExpiresAtUtc = leaseExpiresAtUtc;
         AssignedAgentId = agentId;
         AttemptCount++;
@@ -105,7 +110,43 @@ public sealed class PrintJob
     public bool RenewLease(Guid leaseId, Guid agentId, DateTimeOffset leaseExpiresAtUtc, DateTimeOffset now)
     {
         if (LeaseId != leaseId || AssignedAgentId != agentId || LeaseExpiresAtUtc <= now) return false;
+        if (Status is not (PrintJobStatus.Claimed or PrintJobStatus.Downloading or PrintJobStatus.Prepared)) return false;
         LeaseExpiresAtUtc = leaseExpiresAtUtc;
+        UpdatedAtUtc = now;
+        return true;
+    }
+
+    public bool HasValidLease(Guid leaseId, Guid agentId, DateTimeOffset now)
+        => LeaseId == leaseId &&
+           AssignedAgentId == agentId &&
+           LeaseExpiresAtUtc.HasValue &&
+           LeaseExpiresAtUtc.Value > now;
+
+    public bool HasValidAttemptLease(Guid attemptId, Guid leaseId, Guid agentId, DateTimeOffset now)
+        => OwnsAttemptLease(attemptId, leaseId, agentId) && HasValidLease(leaseId, agentId, now);
+
+    public bool OwnsAttemptLease(Guid attemptId, Guid leaseId, Guid agentId)
+        => ActiveAttemptId == attemptId && LeaseId == leaseId && AssignedAgentId == agentId;
+
+    public bool RequeueAfterSafeLeaseExpiry(DateTimeOffset now)
+    {
+        if (Status is not (PrintJobStatus.Claimed or PrintJobStatus.Downloading or PrintJobStatus.Prepared)) return false;
+        Status = PrintJobStatus.Queued;
+        LeaseId = null;
+        ActiveAttemptId = null;
+        LeaseExpiresAtUtc = null;
+        AssignedAgentId = null;
+        UpdatedAtUtc = now;
+        return true;
+    }
+
+    public bool MarkAmbiguousSubmissionUnknown(DateTimeOffset now)
+    {
+        if (Status is not (PrintJobStatus.Submitting or PrintJobStatus.SubmittedToSpooler)) return false;
+        Status = PrintJobStatus.Unknown;
+        LeaseId = null;
+        LeaseExpiresAtUtc = null;
+        AssignedAgentId = null;
         UpdatedAtUtc = now;
         return true;
     }
